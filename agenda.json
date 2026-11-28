@@ -2,6 +2,99 @@
   "version": 1,
   "tasks": [
     {
+      "id": "work-cd6a58b1132ae1d5fba5",
+      "repo": "croviatrust/agentcrash",
+      "goal": "maintain",
+      "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+      "source": "https://github.com/croviatrust/agentcrash/issues/9",
+      "evidenceHash": "accc3b45ebbd85735f1c",
+      "status": "needs-research",
+      "attempts": 1,
+      "checkpoints": [
+        {
+          "episode": "1795907742330-4ee2ad3a",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "Execute a probe_process experiment against src/cage/relay.js with expectedExit=130 to generate a failing regression test that must be included in the propose action.",
+          "baseSHA": "c6a9829acdc3c7175bd7952f396e1c4f427d3cda"
+        }
+      ],
+      "lastEpisode": "1795907742330-4ee2ad3a",
+      "next": "Execute a probe_process experiment against src/cage/relay.js with expectedExit=130 to generate a failing regression test that must be included in the propose action.",
+      "recoveryCycles": 1,
+      "lastFailure": {
+        "episode": "1795907742330-4ee2ad3a",
+        "baseSHA": "c6a9829acdc3c7175bd7952f396e1c4f427d3cda",
+        "snippetRevision": "Current checkout; prior findings require re-verification.",
+        "task": {
+          "id": "work-cd6a58b1132ae1d5fba5",
+          "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+          "source": "https://github.com/croviatrust/agentcrash/issues/9"
+        },
+        "status": "stopped",
+        "candidateDraft": "{\n  \"action\": \"propose\",\n  \"title\": \"Fix SIGINT exit code mapping in relay.js\",\n  \"hypothesis\": \"The child process exit handler incorrectly hardcodes 15 for non-SIGKILL signals instead of calculating 128 + signal_number. This causes SIGINT (signal 2) to report 143 instead of the standard 130.\",\n  \"falsifier\": \"Running the reproduction script after this change should yield status 130 instead of 143.\",\n  \"benefit\": \"Preserves the correct Unix exit code convention for SIGINT, matching shell behavior and fixing the observed regression where the relay exits with 143 instead of 130.\",\n  \"edits\": [\n    {\n      \"path\": \"src/cage/relay.js\",\n      \"before\": \"child.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\",\n      \"after\": \"child.on('exit', (code, signal) => {\\n  const sigNum = signal !== null && typeof signal === 'number' ? signal : (signal === 'SIGINT' ? 2 : signal === 'SIGTERM' ? 15 : signal === 'SIGKILL' ? 9 : 0);\\n  process.exit(code ?? (sigNum > 0 ? 128 + sigNum : 0));\\n});\"\n    }\n  ]\n}",
+        "observedBlockers": [
+          {
+            "phase": "inference",
+            "error": "fetch failed"
+          },
+          {
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "action",
+            "error": "Code changes require a new regression test"
+          }
+        ],
+        "modelReasonUnverified": "Cannot create new regression test without executing it first; the proposal requires a failing probe to be included in the edits, but no probe has been run yet.",
+        "actions": [
+          {
+            "error": "fetch failed",
+            "phase": "inference"
+          },
+          {
+            "action": "probe_process"
+          },
+          {
+            "error": "Read the Node script before requesting a process experiment",
+            "phase": "action"
+          },
+          {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "action": "propose"
+          },
+          {
+            "error": "Code changes require a new regression test",
+            "phase": "action"
+          },
+          {
+            "action": "stop"
+          }
+        ],
+        "checks": [],
+        "probes": [],
+        "snippets": [
+          {
+            "path": "src/cage/relay.js",
+            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+          }
+        ],
+        "attemptedMethod": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[],\"checks\":[]}",
+          "instructions": "Modify src/cage/relay.js to correctly map the child's signal to the standard exit code. Specifically, change the logic in the `child.on('exit')` handler to calculate the exit code as `128 + signal_number` for signals (where signal_number is 2 for SIGINT, 15 for SIGTERM, etc.), or use the raw signal value if available, rather than hardcoding 15 for non-SIGKILL cases.",
+          "falsifier": "Running the reproduction script again after this change should yield status 130 instead of 143. If it still yields 143, the method failed.",
+          "id": "method-ba0a3c5268e4b34b4c35",
+          "status": "unverified-hypothesis"
+        }
+      },
+      "cooldownUntil": "2026-11-28T23:39:52.754Z"
+    },
+    {
       "id": "work-b3fa7fb504a6ee0bd549",
       "repo": "croviatrust/agentcrash",
       "goal": "create",
@@ -92,7 +185,7 @@
           "status": "unverified-hypothesis"
         }
       },
-      "cooldownUntil": "2026-11-28T08:46:58.081Z"
+      "cooldownUntil": "1970-01-01T00:00:00.000Z"
     },
     {
       "id": "work-ea953d519c46ecda7e4d",
@@ -337,17 +430,6 @@
       "objective": "Investigate the reported need: Claude Code setup: CLAUDE.md, permissions, hooks, MCP servers",
       "source": "https://github.com/affan80/REX/issues/35",
       "evidenceHash": "d8a934fbf791d5260459",
-      "status": "queued",
-      "attempts": 0,
-      "checkpoints": []
-    },
-    {
-      "id": "work-1ca99c4589115e6ecff5",
-      "repo": "croviatrust/agentcrash",
-      "goal": "adopt",
-      "objective": "Reproduce and reduce the failures in the latest controlled agent encounter.",
-      "source": "encounters/enc-1795822758199-c998f7fc.json",
-      "evidenceHash": "f47ce289e513b9e71348",
       "status": "queued",
       "attempts": 0,
       "checkpoints": []
