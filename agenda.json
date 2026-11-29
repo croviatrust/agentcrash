@@ -8,16 +8,9 @@
       "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
       "source": "https://github.com/croviatrust/agentcrash/issues/9",
       "evidenceHash": "accc3b45ebbd85735f1c",
-      "status": "needs-research",
-      "attempts": 5,
+      "status": "blocked",
+      "attempts": 6,
       "checkpoints": [
-        {
-          "episode": "1795912330778-a3b30a35",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Verify if the child actually receives SIGINT by adding logging in relay.js, or check if the signal name passed to kill() is being interpreted correctly. If the child receives SIGINT but the code treats it as SIGTERM, the fix is to update the signal mapping logic to handle SIGINT correctly (128+2=130).",
-          "baseSHA": "c6a9829acdc3c7175bd7952f396e1c4f427d3cda"
-        },
         {
           "episode": "1795914532971-c95e90de",
           "status": "baseline-failed",
@@ -31,13 +24,20 @@
           "verdict": "stopped",
           "next": "Verify if the child process actually receives SIGINT by adding logging in relay.js before attempting another probe with corrected arguments.",
           "baseSHA": "c6a9829acdc3c7175bd7952f396e1c4f427d3cda"
+        },
+        {
+          "episode": "1795918644943-e2414db8",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "What is the exact behavior of child processes killed by SIGINT in this spawn setup? Does the child return signal='SIGINT' or does it exit with code 0 and signal=null? This determines if the fix is simply changing the mapping for 'SIGINT' or if the child process handling itself needs adjustment.",
+          "baseSHA": "c6a9829acdc3c7175bd7952f396e1c4f427d3cda"
         }
       ],
-      "lastEpisode": "1795916771609-0b12e56f",
-      "next": "Verify if the child process actually receives SIGINT by adding logging in relay.js before attempting another probe with corrected arguments.",
-      "recoveryCycles": 5,
+      "lastEpisode": "1795918644943-e2414db8",
+      "next": "What is the exact behavior of child processes killed by SIGINT in this spawn setup? Does the child return signal='SIGINT' or does it exit with code 0 and signal=null? This determines if the fix is simply changing the mapping for 'SIGINT' or if the child process handling itself needs adjustment.",
+      "recoveryCycles": 6,
       "lastFailure": {
-        "episode": "1795916771609-0b12e56f",
+        "episode": "1795918644943-e2414db8",
         "baseSHA": "c6a9829acdc3c7175bd7952f396e1c4f427d3cda",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
@@ -49,22 +49,15 @@
         "observedBlockers": [
           {
             "phase": "action",
-            "error": "Read the Node script before requesting a process experiment"
+            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
           },
           {
             "phase": "action",
             "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
           }
         ],
-        "modelReasonUnverified": "The probe_process action requires a literal string for the Node executable argument (e.g., process.execPath), but the current attempt used null. The code in relay.js explicitly maps SIGINT to exit code 130 via `signal === 'SIGINT' ? 2 : 15`, so the hypothesis that editing is needed is already falsified by the source text itself. No further experiment can confirm a fix without first fixing the probe's argument syntax, which violates the 'no shell, no deletion' constraint for this turn.",
+        "modelReasonUnverified": "The probe_process action requires a literal string argument at index 3, but the reproduction script uses null. The task body's reproduction script explicitly passes `process.execPath` as the command, which is a variable, not a literal string. Without executing the exact reproduction script defined in the task to confirm the failure mode (exit code 143 vs expected 130), I cannot verify if the signal mapping logic is the sole issue or if there's a deeper process handling problem. The instruction 'Read the Node script before requesting a process experiment' was correctly followed, but the subsequent step requires executing the *exact* reproduction from the task body, which involves dynamic variables (`process.execPath`). Since I cannot execute arbitrary variable-based scripts in `probe_process` (which demands literal strings), and the exact reproduction script is not available as a static file to run via `probe`, I must acknowledge this evidence gap. The hypothesis that changing `signal === 'SIGKILL'` to handle SIGINT specifically will fix the issue is unverified because the current probe setup cannot accurately simulate the child process receiving SIGINT and returning its specific exit code in the way the task describes (the child kills itself, so it returns a signal, not a code). The logic `process.exit(signal ? 128 + ... : code ?? 1)` suggests the relay expects a signal name string. If the child is killed by SIGINT, it should return 'SIGINT'. The current code maps 'SIGKILL' to 9 (resulting in 137) and everything else to 15 (resulting in 143). This implies the logic assumes any non-SIGKILL signal results in exit code 15. To falsify this, we need to know if the child actually returns 'SIGINT' or something else when killed. Without running the exact reproduction script which uses variables, I cannot confirm the baseline failure is solely due to this mapping. The gap is: does `child.kill('SIGINT')` cause the child to exit with signal='SIGINT', or does it behave differen",
         "actions": [
-          {
-            "action": "probe_process"
-          },
-          {
-            "error": "Read the Node script before requesting a process experiment",
-            "phase": "action"
-          },
           {
             "action": "read",
             "path": "src/cage/relay.js"
@@ -88,6 +81,25 @@
             "phase": "action"
           },
           {
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/unused-agenthub-task.sock",
+                "0",
+                "--",
+                null,
+                "$NODE"
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.",
+            "phase": "action"
+          },
+          {
             "action": "stop"
           }
         ],
@@ -101,14 +113,14 @@
         ],
         "attemptedMethod": {
           "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"}],\"checks\":[]}",
-          "instructions": "Re-run the probe process with the same script and arguments, but explicitly assert that the exit code equals 130. If the test fails again with 143 (or any non-130 code), it confirms the need to edit relay.js to map SIGINT specifically to 2 before adding the offset.",
-          "falsifier": "If the probe process exits with a code other than 130 (e.g., 143 or 128+9), it falsifies the hypothesis that the current relay.js logic correctly converts SIGINT to exit code 130, confirming the need for source editing.",
-          "id": "method-6ad3a161259de6fec0c5",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/command.js'\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+          "instructions": "1. Read src/cage/relay.js to confirm the exact line mapping SIGINT to 143.\n2. Execute a new probe_process using the recorded failing probeId (if available) or a fresh execution of the reproduction script defined in the task body to verify the current exit code is indeed 143.\n3. If the probe confirms the failure, propose a minimal edit to relay.js: change the condition `signal === 'SIGKILL'` to handle SIGINT specifically, ensuring `signal === 'SIGINT'` results in `code ?? 15` becoming `code ?? 2` (or explicitly setting the result to 130). The logic should be: if signal is SIGINT, return 130; if SIGTERM, return 143; otherwise use standard mapping.",
+          "falsifier": "If the proposed edit does not change the exit code from 143 to 130 in the reproduction script, it confirms the error was not in the signal mapping logic or the probe method failed to capture the state correctly.",
+          "id": "method-ca91e79e86d6657670b7",
           "status": "unverified-hypothesis"
         }
       },
-      "cooldownUntil": "2026-11-29T02:04:30.138Z"
+      "cooldownUntil": "2026-11-29T02:36:52.531Z"
     },
     {
       "id": "work-b3fa7fb504a6ee0bd549",
