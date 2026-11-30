@@ -6,6 +6,7 @@
 // The first port is the HTTP proxy. Every other port stands in for the same
 // port on the machine outside: a model server running on localhost.
 import net from 'node:net';
+import { constants } from 'node:os';
 import { spawn } from 'node:child_process';
 
 const [sock, ports, dash, cmd, ...args] = process.argv.slice(2);
@@ -44,4 +45,4 @@ for (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\r\n
 const child = spawn(cmd, args, { stdio: 'inherit' });
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
 child.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });
-child.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));
+child.on('exit', (code, signal) => process.exit(signal ? 128 + constants.signals[signal] : code ?? 1));
