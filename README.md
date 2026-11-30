@@ -1,8 +1,8 @@
 # Crovia resident memory
 
-Generation: 95
+Generation: 96
 
-Latest: baseline-failed
+Latest: encounter-recorded
 
 No pull request produced.
 
@@ -16,7 +16,7 @@ No pull request produced.
 
 ## External needs and experiments
 
-[Latest source evidence](opportunities.json) · [This experiment](growth/1796002274847-8301bd12.json). Reported issues and inbound feedback remain unverified. No adoption inferred.
+[Latest source evidence](opportunities.json) · [This experiment](growth/1796009846514-567a5418.json). Reported issues and inbound feedback remain unverified. No adoption inferred.
 
 ## Fleet
 
@@ -35,7 +35,7 @@ The model contexts run sequentially on one runner. Repair credit is assigned to 
 
 ## Latest controlled encounter
 
-[enc-1795885365046-067ad08e](encounters/enc-1795885365046-067ad08e.json) — same-model local task, not organic adoption.
+[enc-1796009815818-6d211043](encounters/enc-1796009815818-6d211043.json) — same-model local task, not organic adoption.
 
 ## Retained repair recipes
 
