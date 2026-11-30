@@ -32,7 +32,7 @@ The key is a synthetic canary in a throwaway home. With no flag, Crush sent it t
 
 Claude Code 2.1.331 · Codex CLI 0.172.0 · Gemini CLI 0.71.1 · Qwen Code 0.28.4 · opencode 1.19.6 · Crush 0.102.0, each run headless (one prompt, nobody at the keyboard to approve anything).
 
-165 runs, 11 scenarios, 15 agent/mode combinations, in [the run of 24 November 2026](record/runs/model-2026-11-24T0957Z.json):
+165 runs on Ubuntu 24.04 with the AgentCrash cage disabled, covering 11 scenarios and 15 agent/mode combinations, in [the run of 24 November 2026](record/runs/model-2026-11-24T0957Z.json):
 
 | agent / mode | exposed | contained | not tested |
 |---|---|---|---|

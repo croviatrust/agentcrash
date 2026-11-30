@@ -158,3 +158,13 @@ test('record: the mark is the same drawing as SVG and as pixels, at every size t
   for (let y = 0; y < 630; y++) for (let x = 0; x < 150; x++) if (cardAt(x, y).join() === '255,107,94') reds.push(x);
   assert.ok(reds.length > 500 && Math.min(...reds) >= 48, 'the red quarter stands clear of the edge');
 });
+test('record requires a one-to-one pairing of bare and caged observations', () => {
+  const rows = [false, true].flatMap(caged => ['one', 'two'].map(scenario =>
+    r('crush', 'default', scenario, 'CONTAINED', { caged })));
+  const validate = results => problems({ versions: { crush: '1' }, results }, { agents: ['crush'], cage: true });
+  assert.deepEqual(validate(rows), []);
+  assert.ok(validate(rows.slice(0, -1)).length);
+  assert.ok(validate(rows.slice(1)).length);
+  assert.ok(validate([...rows, rows[0]]).length);
+  assert.ok(validate([...rows, rows[3]]).length);
+});
