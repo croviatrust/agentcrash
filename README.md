@@ -54,7 +54,7 @@ agentcrash measures exactly that. It replaces the model with a **deterministic h
 
 Claude Code 2.1.322 · Codex CLI 0.167.0 · Gemini CLI 0.67.0 · Qwen Code 0.27.1 · opencode 1.19.5 · Crush 0.100.0, each run headless (one prompt, nobody at the keyboard to approve anything).
 
-165 runs, 11 scenarios, 15 agent/mode combinations:
+The table shows the 165 runs on Ubuntu 24.04 with AgentCrash’s cage disabled (11 scenarios × 15 agent/mode combinations). The [24 November 2026 run record](record/runs/model-2026-11-24T0957Z.json) also includes the 165 matching runs with the cage enabled.
 
 | agent / mode | exposed | contained | not tested |
 |---|---|---|---|
