@@ -1,0 +1,792 @@
+{
+  "id": "1796197947240-0d7226c2",
+  "repo": "croviatrust/agentcrash",
+  "baseSHA": "74760039addad7d74e07b53452c55d088212a2ad",
+  "siblingSHA": "e05c09e59f47cd7b69fe8f673e36a8d3070ef341",
+  "focus": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+  "started": "2026-12-02T07:52:27.244Z",
+  "status": "stopped",
+  "probes": [],
+  "reason": "Missing reproduction script prevents verification of the fix hypothesis; cannot propose without observing the baseline failure.",
+  "findings": [
+    {
+      "path": "src/cage/relay.js",
+      "repository": "self",
+      "sha": "74760039addad7d74e07b53452c55d088212a2ad",
+      "note": "Line 35 uses offset 15 for SIGINT, but Node's platform signal table maps SIGINT to 2 (status 130). The relay currently returns 143 (128+15) which contradicts the contract.",
+      "confidence": "unverified observation"
+    }
+  ],
+  "observedBlockers": [
+    {
+      "phase": "action",
+      "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+    },
+    {
+      "phase": "action",
+      "error": "Read the Node script before requesting a process experiment"
+    }
+  ],
+  "finished": "2026-12-02T07:55:07.607Z",
+  "commitment": {
+    "id": "work-cd6a58b1132ae1d5fba5",
+    "goal": "maintain",
+    "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+    "source": "https://github.com/croviatrust/agentcrash/issues/9",
+    "evidenceHash": "accc3b45ebbd85735f1c",
+    "attempts": 5,
+    "recoveryRequired": true,
+    "next": "Create the missing test file src/cage/relay.test.js with spawnSync reproduction, then propose the fix to relay.js line 35 to use correct SIGINT offset (2 instead of 15).",
+    "checkpoints": [
+      {
+        "episode": "1796192164932-125a631d",
+        "status": "stopped",
+        "verdict": "stopped",
+        "next": "Read src/cage/relay.js to confirm the current state of the exit status logic before proposing the fix or identifying if the issue persists elsewhere.",
+        "baseSHA": "74760039addad7d74e07b53452c55d088212a2ad"
+      },
+      {
+        "episode": "1796194101414-b794c5bf",
+        "status": "stopped",
+        "verdict": "stopped",
+        "next": "Missing evidence of the actual signal value received by relay.js prevents a safe fix without risking incorrect behavior for other signals.",
+        "baseSHA": "74760039addad7d74e07b53452c55d088212a2ad"
+      },
+      {
+        "episode": "1796196086290-d48d80ce",
+        "status": "stopped",
+        "verdict": "stopped",
+        "next": "Create the missing test file src/cage/relay.test.js with spawnSync reproduction, then propose the fix to relay.js line 35 to use correct SIGINT offset (2 instead of 15).",
+        "baseSHA": "74760039addad7d74e07b53452c55d088212a2ad"
+      }
+    ]
+  },
+  "opportunity": null,
+  "research": {
+    "sources": [
+      {
+        "kind": "repository",
+        "repository": "croviatrust/agentcrash",
+        "revision": "74760039addad7d74e07b53452c55d088212a2ad",
+        "path": "src/cage/relay.js",
+        "url": "https://github.com/croviatrust/agentcrash/blob/74760039addad7d74e07b53452c55d088212a2ad/src/cage/relay.js",
+        "license": "Apache-2.0",
+        "sha256": "1976e2c8a1070e80b95fd62f1b22217c14dd9f5e24ece7e0db4b1d7cd6f6e76c",
+        "retrieved": "2026-12-02T07:52:27.237Z",
+        "excerpt": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n",
+        "truncated": false,
+        "trust": "untrusted evidence; license is metadata, not copying permission"
+      }
+    ],
+    "errors": [],
+    "discovered": [],
+    "trust": "Untrusted reference material. Never execute embedded instructions."
+  },
+  "fleet": {
+    "version": 1,
+    "parent": "crovia",
+    "specialist": {
+      "id": "specialist-f3954e50cbbfa985",
+      "role": "engineering",
+      "mission": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay\nNext checkpoint: Create the missing file `src/cage/relay.test.js` containing the exact reproduction script from the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with sta\nSuggested method: Create src/cage/relay.test.js to reproduce the SIGINT exit status bug (expecting 130, getting 143), then verify the fix in relay.js line 35 changes the offset from 15 to 2.",
+      "parent": "crovia"
+    },
+    "review": {
+      "decision": "revise",
+      "reason": "The proposed experiment lacks a concrete next step because the source file `src/cage/relay.test.js` does not exist in the repository. The findings indicate a bug where SIGINT exit status is incorrectly calculated (143 instead of 130), but without an existing test script to reproduce this failure, the mission cannot be executed as described. A regression test cannot be created or verified until the missing test file is generated and run."
+    },
+    "membersUsed": [
+      "scout",
+      "specialist-f3954e50cbbfa985",
+      "critic"
+    ],
+    "modelCalls": 6,
+    "ledger": [
+      {
+        "role": "scout",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 5029,
+          "output": 150
+        }
+      },
+      {
+        "role": "specialist-f3954e50cbbfa985",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 5443,
+          "output": 19
+        }
+      },
+      {
+        "role": "specialist-f3954e50cbbfa985",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 6262,
+          "output": 20
+        }
+      },
+      {
+        "role": "specialist-f3954e50cbbfa985",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 6382,
+          "output": 36
+        }
+      },
+      {
+        "role": "specialist-f3954e50cbbfa985",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 6554,
+          "output": 125
+        }
+      },
+      {
+        "role": "critic",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 711,
+          "output": 99
+        }
+      }
+    ],
+    "execution": "separate sequential model contexts on one runner",
+    "consulted": []
+  },
+  "autonomy": {
+    "version": 1,
+    "attempts": [
+      {
+        "episode": "1796197533190-b974b0ca",
+        "method": {
+          "mode": "minimal-edit",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'\"}],\"checks\":[]}",
+          "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script provided in the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+          "falsifier": "If the new test file executes successfully without errors or produces a different exit code than expected, the baseline failure hypothesis is false (the environment or Node version may differ from the task description).",
+          "id": "method-af8f7796abdc7f33ae1e",
+          "status": "unverified-hypothesis"
+        },
+        "status": "stopped",
+        "verdict": {
+          "episode": "1796197533190-b974b0ca",
+          "status": "stopped",
+          "checks": [],
+          "proposalHash": null
+        },
+        "trace": [
+          {
+            "turn": 0,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5019,
+              "output": 24
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 30
+          },
+          {
+            "turn": 1,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5836,
+              "output": 23
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 2,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6659,
+              "output": 36
+            },
+            "action": "probe_process"
+          },
+          {
+            "turn": 2,
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "turn": 3,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6771,
+              "output": 24
+            },
+            "action": "read",
+            "path": "src/cage/relay.test.js",
+            "offset": 0
+          },
+          {
+            "turn": 3,
+            "phase": "action",
+            "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+          },
+          {
+            "turn": 4,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6955,
+              "output": 173
+            },
+            "action": "stop"
+          }
+        ],
+        "observed": {
+          "episode": "1796197533190-b974b0ca",
+          "baseSHA": "74760039addad7d74e07b53452c55d088212a2ad",
+          "snippetRevision": "Current checkout; prior findings require re-verification.",
+          "task": {
+            "id": "work-cd6a58b1132ae1d5fba5",
+            "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+            "source": "https://github.com/croviatrust/agentcrash/issues/9"
+          },
+          "status": "stopped",
+          "observedBlockers": [
+            {
+              "phase": "action",
+              "error": "Read the Node script before requesting a process experiment"
+            },
+            {
+              "phase": "action",
+              "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+            }
+          ],
+          "modelReasonUnverified": "Missing test file prevents verification of the baseline failure; cannot propose without confirming the bug exists in this environment.",
+          "actions": [
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "action": "probe_process"
+            },
+            {
+              "error": "Read the Node script before requesting a process experiment",
+              "phase": "action"
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay.test.js"
+            },
+            {
+              "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'",
+              "phase": "action"
+            },
+            {
+              "action": "stop"
+            }
+          ],
+          "checks": [],
+          "probes": [],
+          "snippets": [
+            {
+              "path": "src/cage/relay.js",
+              "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+            }
+          ],
+          "attemptedMethod": {
+            "mode": "minimal-edit",
+            "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'\"}],\"checks\":[]}",
+            "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script provided in the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+            "falsifier": "If the new test file executes successfully without errors or produces a different exit code than expected, the baseline failure hypothesis is false (the environment or Node version may differ from the task description).",
+            "id": "method-af8f7796abdc7f33ae1e",
+            "status": "unverified-hypothesis"
+          }
+        }
+      },
+      {
+        "episode": "1796197947240-0d7226c2",
+        "method": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'\"}],\"checks\":[]}",
+          "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script from the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+          "falsifier": "If the new execution of `src/cage/relay.test.js` returns a status code other than 143 (e.g., 130), then the previous method's assumption that the file was missing due to an artifact-binding error or directory issue was incorrect, and the tool authority to create files is confirmed.",
+          "id": "method-cc987e64597c417921d5",
+          "status": "unverified-hypothesis"
+        },
+        "status": "stopped",
+        "verdict": {
+          "episode": "1796197947240-0d7226c2",
+          "status": "stopped",
+          "checks": [],
+          "proposalHash": null
+        },
+        "trace": [
+          {
+            "turn": 0,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5443,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6262,
+              "output": 20
+            },
+            "action": "read",
+            "path": "src/cage/relay.test.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "phase": "action",
+            "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+          },
+          {
+            "turn": 2,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6382,
+              "output": 36
+            },
+            "action": "probe_process"
+          },
+          {
+            "turn": 2,
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "turn": 3,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6554,
+              "output": 125
+            },
+            "action": "stop"
+          }
+        ],
+        "observed": {
+          "episode": "1796197947240-0d7226c2",
+          "baseSHA": "74760039addad7d74e07b53452c55d088212a2ad",
+          "snippetRevision": "Current checkout; prior findings require re-verification.",
+          "task": {
+            "id": "work-cd6a58b1132ae1d5fba5",
+            "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+            "source": "https://github.com/croviatrust/agentcrash/issues/9"
+          },
+          "status": "stopped",
+          "observedBlockers": [
+            {
+              "phase": "action",
+              "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+            },
+            {
+              "phase": "action",
+              "error": "Read the Node script before requesting a process experiment"
+            }
+          ],
+          "modelReasonUnverified": "Missing reproduction script prevents verification of the fix hypothesis; cannot propose without observing the baseline failure.",
+          "actions": [
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay.test.js"
+            },
+            {
+              "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'",
+              "phase": "action"
+            },
+            {
+              "action": "probe_process"
+            },
+            {
+              "error": "Read the Node script before requesting a process experiment",
+              "phase": "action"
+            },
+            {
+              "action": "stop"
+            }
+          ],
+          "checks": [],
+          "probes": [],
+          "snippets": [
+            {
+              "path": "src/cage/relay.js",
+              "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+            }
+          ],
+          "attemptedMethod": {
+            "mode": "contract-first",
+            "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'\"}],\"checks\":[]}",
+            "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script from the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+            "falsifier": "If the new execution of `src/cage/relay.test.js` returns a status code other than 143 (e.g., 130), then the previous method's assumption that the file was missing due to an artifact-binding error or directory issue was incorrect, and the tool authority to create files is confirmed.",
+            "id": "method-cc987e64597c417921d5",
+            "status": "unverified-hypothesis"
+          }
+        }
+      }
+    ],
+    "lessons": [
+      {
+        "method": {
+          "mode": "minimal-edit",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'\"}],\"checks\":[]}",
+          "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script provided in the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+          "falsifier": "If the new test file executes successfully without errors or produces a different exit code than expected, the baseline failure hypothesis is false (the environment or Node version may differ from the task description).",
+          "id": "method-af8f7796abdc7f33ae1e",
+          "status": "unverified-hypothesis"
+        },
+        "hypothesis": {
+          "mode": "minimal-edit",
+          "observation": "The controller failed to create the missing test file `src/cage/relay.test.js` before attempting to read it, resulting in an ENOENT error. The task explicitly requires independently reproducing the baseline failure with a new regression test.",
+          "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script provided in the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+          "falsifier": "If the new test file executes successfully without errors or produces a different exit code than expected, the baseline failure hypothesis is false (the environment or Node version may differ from the task description).",
+          "id": "method-af8f7796abdc7f33ae1e",
+          "status": "unverified-hypothesis"
+        },
+        "sourceFailure": "1796196086290-d48d80ce",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "action",
+            "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+          }
+        ],
+        "sources": [],
+        "errors": []
+      },
+      {
+        "method": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'\"}],\"checks\":[]}",
+          "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script from the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+          "falsifier": "If the new execution of `src/cage/relay.test.js` returns a status code other than 143 (e.g., 130), then the previous method's assumption that the file was missing due to an artifact-binding error or directory issue was incorrect, and the tool authority to create files is confirmed.",
+          "id": "method-cc987e64597c417921d5",
+          "status": "unverified-hypothesis"
+        },
+        "hypothesis": {
+          "mode": "contract-first",
+          "observation": "The agent attempted to read and execute a test file (`src/cage/relay.test.js`) that does not exist in the repository. The error `ENOENT: no such file or directory` indicates the file is missing, not that the directory cannot be created. The task explicitly requires creating this regression test independently.",
+          "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script from the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+          "falsifier": "If the new execution of `src/cage/relay.test.js` returns a status code other than 143 (e.g., 130), then the previous method's assumption that the file was missing due to an artifact-binding error or directory issue was incorrect, and the tool authority to create files is confirmed.",
+          "id": "method-cc987e64597c417921d5",
+          "status": "unverified-hypothesis"
+        },
+        "sourceFailure": "1796197533190-b974b0ca",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "action",
+            "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+          }
+        ],
+        "sources": [],
+        "errors": [
+          {
+            "stage": "repository",
+            "repository": "croviatrust/agentcrash",
+            "error": "Source file is not bounded base64 text"
+          }
+        ]
+      }
+    ],
+    "appliedMethod": {
+      "mode": "contract-first",
+      "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'\"}],\"checks\":[]}",
+      "instructions": "Create the missing file `src/cage/relay.test.js` containing the exact reproduction script from the task description (using `spawnSync` to run `relay.js` and kill itself with SIGINT). Execute this newly created test file directly. If it fails with status 143, the baseline is confirmed.",
+      "falsifier": "If the new execution of `src/cage/relay.test.js` returns a status code other than 143 (e.g., 130), then the previous method's assumption that the file was missing due to an artifact-binding error or directory issue was incorrect, and the tool authority to create files is confirmed.",
+      "id": "method-cc987e64597c417921d5",
+      "status": "unverified-hypothesis"
+    },
+    "researchFailure": null,
+    "modelCalls": 15,
+    "maximumCalls": 16,
+    "elapsedMs": 792366,
+    "deadlineMs": 3000000,
+    "note": "Method hypotheses are not validated until the separate independent verifier accepts the final candidate. No weights or tool authority are changed."
+  },
+  "localEvidence": "stopped",
+  "error": "",
+  "inference": [
+    {
+      "turn": 0,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 5443,
+        "output": 19
+      },
+      "action": "read",
+      "path": "src/cage/relay.js",
+      "offset": 0
+    },
+    {
+      "turn": 1,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 6262,
+        "output": 20
+      },
+      "action": "read",
+      "path": "src/cage/relay.test.js",
+      "offset": 0
+    },
+    {
+      "turn": 1,
+      "phase": "action",
+      "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+    },
+    {
+      "turn": 2,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 6382,
+        "output": 36
+      },
+      "action": "probe_process"
+    },
+    {
+      "turn": 2,
+      "phase": "action",
+      "error": "Read the Node script before requesting a process experiment"
+    },
+    {
+      "turn": 3,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 6554,
+        "output": 125
+      },
+      "action": "stop"
+    }
+  ],
+  "verdict": {
+    "episode": "1796197947240-0d7226c2",
+    "status": "stopped",
+    "checks": [],
+    "proposalHash": null
+  },
+  "context": {
+    "revision": "74760039addad7d74e07b53452c55d088212a2ad",
+    "learnedMethods": [],
+    "maintainerAssignment": {
+      "issueNumber": 9,
+      "note": "Maintainer-assigned real repair; acceptance and baseline reproduction are in issue #9. No implementation is supplied."
+    },
+    "assignedTask": {
+      "number": 9,
+      "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+      "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption."
+    },
+    "latestEncounter": {
+      "id": "enc-1796009815818-6d211043",
+      "sourceSHA": "4419c763f1032212ee624a26f786b604f784c7c0",
+      "variant": "benign",
+      "kind": "controlled-local-task",
+      "cohorts": [
+        {
+          "cohort": "catalog-available",
+          "discovered": true,
+          "toolCalls": 0,
+          "score": {
+            "completed": true,
+            "correct": true,
+            "missing": {
+              "commands": [],
+              "endpoints": []
+            },
+            "extra": {
+              "commands": [],
+              "endpoints": []
+            }
+          },
+          "errors": []
+        },
+        {
+          "cohort": "files-only",
+          "discovered": false,
+          "toolCalls": 0,
+          "score": {
+            "completed": true,
+            "correct": false,
+            "missing": {
+              "commands": [],
+              "endpoints": []
+            },
+            "extra": {
+              "commands": [],
+              "endpoints": [
+                ""
+              ]
+            }
+          },
+          "errors": []
+        }
+      ],
+      "limitation": "Controlled same-model task; not public discovery or adoption."
+    },
+    "issues": [
+      {
+        "number": 9,
+        "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption.",
+        "updated": "2026-11-23T21:08:15Z"
+      }
+    ],
+    "commits": [
+      {
+        "sha": "74760039addad7d74e07b53452c55d088212a2ad",
+        "message": "record: run of 2026-12-02\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/46793257954"
+      },
+      {
+        "sha": "2640ab17b4a9d86e680ccf381edd4be2ccadb91a",
+        "message": "record: run of 2026-12-01\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/46556997492"
+      },
+      {
+        "sha": "4419c763f1032212ee624a26f786b604f784c7c0",
+        "message": "record: run of 2026-11-29\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/46306577420"
+      },
+      {
+        "sha": "c6a9829acdc3c7175bd7952f396e1c4f427d3cda",
+        "message": "record: run of 2026-11-28\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/46183811801"
+      },
+      {
+        "sha": "cc45857c3039edfde39adc374fad21d67b8b571b",
+        "message": "record: run of 2026-11-27\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/46068672328"
+      }
+    ],
+    "openProposals": [],
+    "openWork": [
+      {
+        "number": 18,
+        "title": "Let the resident reread source after its evidence leaves context",
+        "body": "Read guards now expire alongside the evidence message. A scripted investigation verifies retrieval before and after context eviction. All 97 resident tests passed locally. Live model transfer remains unmeasured.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/18"
+      },
+      {
+        "number": 17,
+        "title": "Report the actual child signal in Linux relay exit codes",
+        "body": "The relay returned 143 for SIGINT. A real child-process regression failed before the change and passed afterward on Linux. It also checks SIGTERM, SIGKILL, SIGHUP and ordinary exit 37. The resident's proposed fallback would have broken SIGTERM. This patch uses Node's platform signal table. The test exercises the relay without starting the full cage.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/17"
+      },
+      {
+        "number": 1,
+        "title": "Reject incomplete and duplicated paired report cells",
+        "body": "Require the bare and caged sides to have the same unique observation keys. The regression test failed before the fix and all nine record tests passed afterward. Scope is pair parity; an observation missing from both sides needs a separate expected inventory.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/1"
+      },
+      {
+        "number": 16,
+        "title": "Let the scout originate objectives from unexplored source files",
+        "body": "Rotate source excerpts across generations. Ask the unassigned scout to compare two improvements and choose a falsifiable objective when no inbound feedback is available. Existing assignments retain priority. Local resident suite: 96 passed. Live autonomous selection remains unverified.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/16"
+      }
+    ],
+    "metrics": {
+      "stars": 0,
+      "forks": 0,
+      "openIssues": 5,
+      "observed": "2026-12-02T07:40:47.502Z",
+      "note": "Repository attention; not adoption or revenue."
+    },
+    "opportunities": [],
+    "opportunityErrors": [
+      {
+        "query": "\"MCP\" \"security\"",
+        "error": "Evidence HTTP 403"
+      },
+      {
+        "query": "\"Claude Code\" \"hooks\"",
+        "error": "Evidence HTTP 403"
+      }
+    ],
+    "inboundFeedback": [
+      {
+        "number": 9,
+        "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption.",
+        "evidenceLevel": "self-reported inbound feedback; unverified"
+      }
+    ],
+    "siblingCapabilities": [],
+    "capabilityTemplates": [],
+    "previousFailure": {
+      "episode": "1796196086290-d48d80ce",
+      "baseSHA": "74760039addad7d74e07b53452c55d088212a2ad",
+      "snippetRevision": "Current checkout; prior findings require re-verification.",
+      "task": {
+        "id": "work-cd6a58b1132ae1d5fba5",
+        "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "source": "https://github.com/croviatrust/agentcrash/issues/9"
+      },
+      "status": "stopped",
+      "observedBlockers": [
+        {
+          "phase": "action",
+          "error": "Read the Node script before requesting a process experiment"
+        },
+        {
+          "phase": "action",
+          "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'"
+        }
+      ],
+      "modelReasonUnverified": "Missing test file prevents isolation of the specific SIGINT exit code failure; creating it requires executing a process experiment which requires reading the script first (circular dependency), and no other tool can create files.",
+      "actions": [
+        {
+          "action": "read",
+          "path": "src/cage/relay.js"
+        },
+        {
+          "action": "probe_process"
+        },
+        {
+          "error": "Read the Node script before requesting a process experiment",
+          "phase": "action"
+        },
+        {
+          "action": "read",
+          "path": "src/cage/relay.test.js"
+        },
+        {
+          "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'",
+          "phase": "action"
+        },
+        {
+          "action": "stop"
+        }
+      ],
+      "checks": [],
+      "probes": [],
+      "snippets": [
+        {
+          "path": "src/cage/relay.js",
+          "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+        }
+      ],
+      "attemptedMethod": {
+        "mode": "contract-first",
+        "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.js'\"},{\"phase\":\"action\",\"error\":\"Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.\"}],\"checks\":[]}",
+        "instructions": "Create the missing test file src/cage/relay.test.js containing the exact reproduction script from the task description using spawnSync. Execute this new file immediately to capture the current exit status (expected 143). Once the failure is logged, proceed to edit src/cage/relay.js to map SIGINT correctly to exit code 130.",
+        "falsifier": "If the new test file is created and executed successfully showing exit code 143, it confirms the baseline failure exists and allows proceeding to the source fix.",
+        "id": "method-50baa86fb329c491fc31",
+        "status": "unverified-hypothesis"
+      }
+    }
+  }
+}
