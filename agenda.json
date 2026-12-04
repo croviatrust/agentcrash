@@ -2,102 +2,6 @@
   "version": 1,
   "tasks": [
     {
-      "id": "work-cd6a58b1132ae1d5fba5",
-      "repo": "croviatrust/agentcrash",
-      "goal": "maintain",
-      "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
-      "source": "https://github.com/croviatrust/agentcrash/issues/9",
-      "evidenceHash": "accc3b45ebbd85735f1c",
-      "status": "blocked",
-      "attempts": 6,
-      "checkpoints": [
-        {
-          "episode": "1796373737790-6f69d8ca",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Why was the signal mapping changed from 2 to 15? Is there a specific reason (e.g., compatibility with a non-standard shell, internal tooling expectations, or a bug fix that introduced this regression)?",
-          "baseSHA": "fa06c439396ec2d1d82b7077a14a284424c9d0f5"
-        },
-        {
-          "episode": "1796375875077-5af4474d",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Why does the probe_process tool fail with ENOENT for src/command.js? Is there a valid test script in the repository, or must I construct one from scratch using only relay.js as the target?",
-          "baseSHA": "fa06c439396ec2d1d82b7077a14a284424c9d0f5"
-        },
-        {
-          "episode": "1796378295614-3a25d502",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Turn budget exhausted without a valid experiment.",
-          "baseSHA": "fa06c439396ec2d1d82b7077a14a284424c9d0f5"
-        }
-      ],
-      "lastEpisode": "1796378295614-3a25d502",
-      "next": "Turn budget exhausted without a valid experiment.",
-      "recoveryCycles": 6,
-      "lastFailure": {
-        "episode": "1796378295614-3a25d502",
-        "baseSHA": "fa06c439396ec2d1d82b7077a14a284424c9d0f5",
-        "snippetRevision": "Current checkout; prior findings require re-verification.",
-        "task": {
-          "id": "work-cd6a58b1132ae1d5fba5",
-          "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
-          "source": "https://github.com/croviatrust/agentcrash/issues/9"
-        },
-        "status": "stopped",
-        "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit code mapping in relay.js\",\"hypothesis\":\"The relay incorrectly maps the 'SIGINT' signal to exit code 143 (using 15 for non-SIGKILL) instead of the conventional shell status 130 (128 + 2).\",\"falsifier\":\"A regression test that spawns a child process, sends SIGINT, and verifies the parent exits with 130. If it passes after this edit and fails before, the hypothesis is confirmed.\",\"benefit\":\"Correctly preserves the child's exit status per contract, matching standard shell behavior (SIGINT=130).\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"before\":\"child.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\",\"after\":\"child.on('exit', (code, signal) => { const sigMap = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 }; process.exit(signal ? 128 + (sigMap[signal] || 0) : code ?? 1); },\"}],\"probeId\":\"probe-1\"}",
-        "observedBlockers": [
-          {
-            "phase": "action",
-            "error": "Code changes require a new regression test"
-          },
-          {
-            "phase": "action",
-            "error": "Code changes require a new regression test"
-          }
-        ],
-        "modelReasonUnverified": "Turn budget exhausted without a valid experiment.",
-        "actions": [
-          {
-            "action": "read",
-            "path": "src/cage/relay.js"
-          },
-          {
-            "action": "propose"
-          },
-          {
-            "error": "Code changes require a new regression test",
-            "phase": "action"
-          },
-          {
-            "action": "propose"
-          },
-          {
-            "error": "Code changes require a new regression test",
-            "phase": "action"
-          }
-        ],
-        "checks": [],
-        "probes": [],
-        "snippets": [
-          {
-            "path": "src/cage/relay.js",
-            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
-          }
-        ],
-        "attemptedMethod": {
-          "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.\"},{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"},{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"},{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"}],\"checks\":[]}",
-          "instructions": "Execute a new probe_process with a corrected contract that strictly uses '$NODE' as the executable argument and simplifies the command to avoid complex socket dependencies for this specific reproduction. The script 'src/cage/relay.js' is designed to handle self-termination via spawn; we will invoke it directly with the correct arguments. We must ensure the Node image is available or the tool handles native execution. If the image pull is still failing, the instruction implies we should attempt the probe again assuming the environment state has been corrected by the controller (as per task rules: 'Missing new regression files are expected; the controller creates them'). The focus is on fixing the argument format to '$NODE' and ensuring the command string is valid.",
-          "falsifier": "If this probe_process executes successfully and returns exit code 143, it confirms the baseline failure exists in the source logic (incorrect handling of SIGINT signal conversion). If it returns 130 or fails with a different error (e.g., timeout due to missing image persisting), it indicates the environment is not ready or the logic was already fixed. The falsifier specifically checks for exit code 143 vs 130.",
-          "id": "method-e277e33ffff3d63de54a",
-          "status": "unverified-hypothesis"
-        }
-      },
-      "cooldownUntil": "2026-12-04T10:17:17.974Z"
-    },
-    {
       "id": "work-ea953d519c46ecda7e4d",
       "repo": "croviatrust/agentcrash",
       "goal": "create",
@@ -428,6 +332,17 @@
       "objective": "Reproduce and reduce the failures in the latest controlled agent encounter.",
       "source": "encounters/enc-1796009815818-6d211043.json",
       "evidenceHash": "7857a565d54873768807",
+      "status": "queued",
+      "attempts": 0,
+      "checkpoints": []
+    },
+    {
+      "id": "work-bbd073319c34fee55e88",
+      "repo": "croviatrust/agentcrash",
+      "goal": "create",
+      "objective": "Investigate the reported need: Security: fail fast when authentication is off outside Development (API, Admin UI, MCP)",
+      "source": "https://github.com/nightBaker/fleans/issues/1176",
+      "evidenceHash": "9de74f2a83ff99f8cb0a",
       "status": "queued",
       "attempts": 0,
       "checkpoints": []
