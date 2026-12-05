@@ -2,6 +2,91 @@
   "version": 1,
   "tasks": [
     {
+      "id": "work-cd6a58b1132ae1d5fba5",
+      "repo": "croviatrust/agentcrash",
+      "goal": "maintain",
+      "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+      "source": "https://github.com/croviatrust/agentcrash/issues/9",
+      "evidenceHash": "accc3b45ebbd85735f1c",
+      "status": "needs-research",
+      "attempts": 1,
+      "checkpoints": [
+        {
+          "episode": "1796484903457-d0de2cc0",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "How is the SIGINT signal being generated and passed to the child process? Is it possible the child receives a different signal (e.g., 143 - 128 = 15, which corresponds to SIGHUP or a custom signal) or is there an issue with the `child.kill()` logic?",
+          "baseSHA": "cbfbf903677d5b7111ab180093be40586233020c"
+        }
+      ],
+      "lastEpisode": "1796484903457-d0de2cc0",
+      "next": "How is the SIGINT signal being generated and passed to the child process? Is it possible the child receives a different signal (e.g., 143 - 128 = 15, which corresponds to SIGHUP or a custom signal) or is there an issue with the `child.kill()` logic?",
+      "recoveryCycles": 1,
+      "lastFailure": {
+        "episode": "1796484903457-d0de2cc0",
+        "baseSHA": "cbfbf903677d5b7111ab180093be40586233020c",
+        "snippetRevision": "Current checkout; prior findings require re-verification.",
+        "task": {
+          "id": "work-cd6a58b1132ae1d5fba5",
+          "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+          "source": "https://github.com/croviatrust/agentcrash/issues/9"
+        },
+        "status": "stopped",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "action",
+            "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/command.js'"
+          }
+        ],
+        "modelReasonUnverified": "The probe command structure was invalid because `probe_process` expects the script to be executed *with* the arguments, not to contain shell commands like `docker pull` inside the args array which are interpreted as Node.js arguments or cause syntax errors. The previous attempt failed due to this structural mismatch. To fix the exit status issue (143 vs 130), we must ensure the child process receives the SIGINT signal correctly and that the relay calculates the exit code according to the standard formula (`128 + signal_number`). The current code `process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1)` incorrectly maps SIGINT (signal number 2) to 130, but the observed exit code is 143. This suggests the signal handling or mapping logic in `relay.js` might be flawed or the signal received by the child isn't what we expect. However, without running a valid probe first, I cannot confirm if the issue is with the relay's signal mapping or the environment. Since I cannot run an invalid probe and have no new evidence to test a hypothesis about the signal mapping logic itself (the code looks correct for standard Unix), and the previous probe attempt failed due to syntax rather than revealing a bug in the relay logic, I must stop to avoid repeating the same error. The specific blocker is that `probe_process` requires a valid Node script, not a shell command string with `docker pull`. A proper experiment would involve writing a small test script that pulls the image and runs the relay, but doing so via `probe_process` requires constructing a valid JS file or using a different approach. Given the constraints and the fact that the previous probe command was syntactically invalid for the tool, I cannot proceed with a falsifiable experiment without first creating the correct test infrastructure (which would require editing files, potentially outside the immediate scope of a simple fix if not careful). The most direct path is to verify the signal mapping logic in ",
+        "actions": [
+          {
+            "action": "probe_process"
+          },
+          {
+            "error": "Read the Node script before requesting a process experiment",
+            "phase": "action"
+          },
+          {
+            "action": "read",
+            "path": "src/command.js"
+          },
+          {
+            "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/command.js'",
+            "phase": "action"
+          },
+          {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "action": "stop"
+          }
+        ],
+        "checks": [],
+        "probes": [],
+        "snippets": [
+          {
+            "path": "src/cage/relay.js",
+            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+          }
+        ],
+        "attemptedMethod": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.\"},{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"},{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"}],\"checks\":[]}",
+          "instructions": "Execute `probe_process` again but explicitly ensure the `node:22-bookworm` image is pulled and available *before* starting the process contract. This can be done by running a lightweight initialization script within the same probe command that pulls the image first, or by switching to a base image known to be present in the local registry (e.g., `node:20-alpine` if available, or skipping the container and running the relay script directly with Node.js installed if the environment supports it). If direct execution is impossible due to missing Node, the probe must include an explicit `docker pull` step as a prerequisite action within the same invocation context.",
+          "falsifier": "If this method fails again, the failure will be due to Docker daemon permissions or a completely different network isolation preventing any image interaction, requiring a switch to running the relay script directly via `node` binary if available, rather than inside a container.",
+          "id": "method-5310eed0d9353a5dc209",
+          "status": "unverified-hypothesis"
+        }
+      },
+      "cooldownUntil": "2026-12-05T15:56:45.376Z"
+    },
+    {
       "id": "work-ea953d519c46ecda7e4d",
       "repo": "croviatrust/agentcrash",
       "goal": "create",
@@ -370,17 +455,6 @@
       "attempts": 0,
       "checkpoints": [],
       "next": "Source evidence changed; re-evaluate rather than assume the old diagnosis."
-    },
-    {
-      "id": "work-7b533627578312fb940b",
-      "repo": "croviatrust/agentcrash",
-      "goal": "create",
-      "objective": "Investigate the reported need: security(mcp): a 12th MCP bridge is mounted but invisible to the registry — #13228's model cannot govern it",
-      "source": "https://github.com/mrveiss/AutoBot-AI/issues/13872",
-      "evidenceHash": "d85eb6151640b1251576",
-      "status": "queued",
-      "attempts": 0,
-      "checkpoints": []
     }
   ]
 }
