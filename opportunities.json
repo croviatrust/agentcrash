@@ -1,16 +1,83 @@
 {
-  "observed": "2026-12-05T17:31:24.023Z",
-  "opportunities": [],
-  "errors": [
+  "observed": "2026-12-05T18:04:40.276Z",
+  "opportunities": [
     {
+      "url": "https://github.com/hrodrig/gghstats/issues/169",
+      "title": "security(mcp): require token, report visibility, and middleware on HTTP MCP",
+      "excerpt": "## Summary\nAudit 2026-12-05 (P0): the HTTP MCP surface bypasses product controls three ways — missing auth on non-loopback binds, no report-visibility scope, and `/mcp` mounted outside the serve middleware chain.\n\nWork units: **W1**, **W16**, **W17**. Fix together; partial fixes leave an alternate data path.\n\n## Evidence\n| ID | Problem | Where |\n|----|---------|-------|\n| W1 | HTTP MCP serves full traffic history without a token on non-loopback binds; default `--addr` is `:8080`. Guard only covers `rw`. Conflicting empty-token predicates (`TrimSpace` vs raw `!= \"\"`). | `cmd/gghstats/mcp.go` (~49–51, ~105, ~113) |\n| W16 | Tools call `ListRepos` (unscoped) instead of report-scoped APIs → returns `report_policy=exclude` and private repos with totals. | `cmd/gghstats/mcp.go` (~171, ~189, ~224, ~255); contrast `internal/store/report_visibility.go` |\n| W17 | `/mcp` registered outside whitelist + rate-limit middleware → `GET /` 403/429 while `POST /mcp` 200. | `cmd/gghstats/mcp.go` (~350–356); mount in `cmd/gghstats/serve.go` |\n\nReproduced e2e: `initialize` + `tools/call list_tracked_repos` without `Authorization` returns full catalog with traffic totals.\n\n## Proposed fix\n1. Require `--token` for any non-stdio MCP bind that is not loopback (including `ro`); default `--addr` to `127.0.0.1:8080`; unify empty-token check in one helper.\n2. Scope all MCP list/get paths through report visibility (`ListReportRepos` / `ReportRepoByName` or equivalent).\n3. Mount `/mcp` inside the same middleware chain as the dashboard (IP whitelist + rate limit), in addition to bearer auth.\n4. Tests: refuse `0.0.0.0` without token; auth required on loopback-with-token path; excluded/private repos absent from tool output; whitelist/rate-limit apply to `/mcp`.\n\n## Out of scope (follow-ups)\nW18 (rw private→public), W19 (max-days/rows), W20 (SSE paths), W21 (docs/man/SPEC).\n\n## Notes\n- No VERSION bump / no tag / no merge to `main` in this fix cycle.\n- Related closed work: #97 (MCP feature).",
+      "updated": "2026-12-05T17:04:42Z",
+      "retrieved": "2026-12-05T18:04:40.277Z",
+      "evidenceHash": "86a05eb920402cac2a4c080f7a52ac2fe64977b24056fc00c562eee34a9f58cf",
       "query": "\"MCP\" \"security\"",
-      "error": "Evidence HTTP 403"
+      "repository": "hrodrig/gghstats",
+      "number": 169,
+      "id": "opp-0c465654d3ca5636",
+      "matched": [
+        "mcp",
+        "security"
+      ],
+      "score": 6,
+      "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+      "attempts": 0
     },
     {
+      "url": "https://github.com/hrodrig/gghstats/issues/184",
+      "title": "security(mcp): harden rw visibility, payload limits, SSE paths, and docs",
+      "excerpt": "## Summary\nAudit 2026-12-05 (P1 follow-ups after #169): **W18**, **W19**, **W20**, **W21**.\n\n## Evidence / fixes\n| ID | Problem | Proposed fix |\n|----|---------|--------------|\n| W18 | MCP `rw` can escalate private → public via store update path | Refuse or no-op visibility escalations; keep private |\n| W19 | No `--max-days` / `--max-rows` / referrer `limit` → huge tool payloads | Cap defaults + flags |\n| W20 | SSE transport on `/` and `/message` without the same auth story as HTTP | Serve under `/mcp` prefix or remove |\n| W21 | `mcp` missing from help, man page, `env.example`, SPEC | Document flags + env + SPEC §MCP |\n\n## Prerequisite\nLand #169 (W1/W16/W17) first so auth, visibility scope, and middleware exist.",
+      "updated": "2026-12-05T17:04:13Z",
+      "retrieved": "2026-12-05T18:04:40.277Z",
+      "evidenceHash": "5998dc3c42a458c60ba5be12dd5d51dc714d17538eed67e60a1db3d14956a9ff",
+      "query": "\"MCP\" \"security\"",
+      "repository": "hrodrig/gghstats",
+      "number": 184,
+      "id": "opp-96e6660509ec82ed",
+      "matched": [
+        "mcp",
+        "security"
+      ],
+      "score": 6,
+      "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+      "attempts": 0
+    },
+    {
+      "url": "https://github.com/HugoXK/janus/issues/504",
+      "title": "security(ci): the fuzzing row of the threat model is still not implemented, and the MCP input validators have no generated input",
+      "excerpt": "## 解读\n\n`docs/SECURITY-THREAT-MODEL.md:245` 自己写着 “Fuzzing is still not implemented”：SAST 行已由 #474/#461 落地成 `make sast` + `tests/test_sast_gate.py`，但 MCP 边界上的四个输入校验器（`check_limit` / `check_offset` / `check_file_size` / `canonical_argument_hash`）与错误整形器（`public_error` / `sanitize_message`）只有手写用例，没有任何生成式输入。这些函数是“外部字符串 → 内部决定”的唯一通道，正是最该被随机输入打的表面；`hypothesis>=6` 已在 dev 依赖里，却只用在 `test_asof_hypothesis.py` 一处。\n\n## 验收标准\n\n- [ ] AC1 新增 `tests/test_mcp_fuzz.py`，用 `hypothesis` 对四个校验器做属性测试，每条断言的是**契约**而不是当前值：\n  - `check_limit`：任何 int 要么返回 `1 <= v <= MAX_LIMIT`，要么抛 `InputBoundsError`；绝不返回 0、负数、None 或超 `HARD_MAX_LIMIT`；`None` 一律落到 `DEFAULT_LIMIT`。\n  - `check_offset`：任何 int 要么返回 `>= 0`，要么抛 `InputBoundsError`；绝不静默取绝对值。\n  - `check_file_size`：任何不存在的路径与任何 `stat` 失败都映射成同一个稳定错误码，且不把路径拼进 message。\n  - `canonical_argument_hash`：任意嵌套 dict/list 的键序置换得到同一 hash；任何 `float('nan')`/非 JSON 值被拒而不是静默转成字符串。\n- [ ] AC2 对 `public_error` / `sanitize_message` 做属性测试：任意异常文本（含 `/home/…`、`C:\\…`、`file://`、换行、bidi 控制符 U+202E）经整形后 payload 里不出现配置 roots、不出现绝对路径前缀，且 `code` 始终是稳定枚举之一。\n- [ ] AC3 确定性：hypothesis 配置 `derandomize=True` + 固定 `database=None`，同一 commit 两次运行产生同一组反例；CI 里随 `pytest` 跑（小 `max_examples`），`make fuzz` 用大 `max_examples`（≥500）跑同一批测试。\n- [ ] AC4 `Makefile` 增 `fuzz` 目标（`uv run pytest tests/test_mcp_fuzz.py --fuzz` 或环境变量开关，具体形式由实现定，但必须和 `pytest` 走同一批测试代码，不复制一份），并加进 `.PHONY`。\n- [ ] AC5 至少留下 3 条被生成器逮到的真实反例：如果当前代码违反 AC1/AC2 任一条，测试以 `xfail(strict=True, reason=\"#<本卡>\")` 钉住并在 PR 正文列出最小反例；不许为了绿而削断言。\n- [ ] AC6 测试自身有守卫：`tests/test_mcp_fuzz.py` 必须能在 `-p no:randomly` 与重复运行下稳定；断言里不得出现 `assert True`、不得 `except Exception: pass`。\n\n## 非目标\n\n- 不做覆盖率驱动的变异 fuzzer（AFL/libFuzzer 形状），不引入二进制目标或新依赖；只用 `hypothesis` + 现有 pytest。\n- 不把 fuzz 变成阻塞 CI 的长时间作业：CI 里是短跑，长跑只在 `make fuzz`。\n- 不改任何被 fuzz 的实现代码——本卡只交付 harness 与反例；真被发现的行为缺陷按 AC5 用 xfail 钉住，另开关联卡修复。\n- 不覆盖 `share` 的 HMAC 信封与 bundle 解析器（属 #490/#460 家族的文件面）。\n\n## 假设\n\n- `derandomize=True` 与“仓库所有指标/回测必须确定性”的铁律一致：反例必须可复现，不允许每次 CI 撞上不同输入。\n- CI 时间预算有限，`max_examples` 小跑（≤50）+ 每夜/手动大跑是可接受的折中。\n\n## tip 锚点（4dae13f）\n\n- `docs/SECURITY-THREAT-MODEL.md:245` — “Fuzzing is still not implemented”，与 SAST 已实现并列。\n- `core/janus/mcp/limits.py:140-160` — `check_limit`。\n- `core/janus/mcp/limits.py:162-172` — `check_offset`。\n- `core/janus/mcp/limits.py:174-193` — `check_file_size`。\n- `core/janus/mcp/errors.py:56-73` — `sanitize_message`（roots 脱敏）。\n- `core/janus/mcp/errors.py:84-112` — `public_error`（错误码映",
+      "updated": "2026-12-05T17:58:44Z",
+      "retrieved": "2026-12-05T18:04:40.277Z",
+      "evidenceHash": "65c6c5b9fc5c97e301fec4c3136d8c4feae9531e12743cc0fc313c897a403324",
+      "query": "\"MCP\" \"security\"",
+      "repository": "HugoXK/janus",
+      "number": 504,
+      "id": "opp-40fabb664cbd7cfb",
+      "matched": [
+        "mcp",
+        "security"
+      ],
+      "score": 6,
+      "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+      "attempts": 0
+    },
+    {
+      "url": "https://github.com/namicfd/nami/issues/507",
+      "title": "Claude Code hooks: 11 mutants survive the nightly (xtask/src/hook.rs, xtask/src/hook/heredoc.rs)",
+      "excerpt": "- Found in: the first full cargo-gamma nightly, run 47523792442, shard `workspace 9/21` (main at 43fca81)\n\n## What happened\n\nEleven mutants in the hooks survive: error paths that no test feeds, a reap loop whose end no test reaches, a message no test reads, two scanner steps that no test case depends on, and three equivalent mutants.\n\n| Line | Mutation | What would kill it |\n|---|---|---|\n| `hook.rs:356` | in `run_bounded`, `fs::File::create(&err_log)?` panics on error | `hook.rs` tests, `bounded_runs_tell_an_exit_from_a_check_that_could_not_run`: make a directory at `log.with_extension(\"err\")`, run `true`, and assert `CouldNotRun` whose text starts with `cannot create `. |\n| `hook.rs:462` (col 14) | in `wait_within`, the reap loop starts at 1, one poll fewer | Equivalent in practice. The loop runs out only when a child outlives SIGKILL for `REAP_SECONDS_MAX`, which no test can make. Skip it (see below). |\n| `hook.rs:462` (col 26) | the reap gets `REAP_SECONDS_MAX - 1` seconds | Same reason as the row above; the same skip. |\n| `hook.rs:467` | `break` after the reaped status is deleted, so the loop polls on and spends the rest of the budget | `checks_are_killed_with_their_group_at_the_deadline`: after the kill, assert `budget.polls_left > 0`. The original stops at the first status, about 249 of 250 reap polls left; the mutant leaves 0. |\n| `hook.rs:471` | `reaped = Err(\"cannot be waited for: ...\")` is deleted | Equivalent in practice: `try_wait` on our own unreaped child fails only if another waiter reaped it, which safe code in a test cannot do. Skip it. |\n| `hook.rs:796` | `GateRun::Bazel.name()` becomes `\"\"` | No test runs the Bazel gate: `a_bazel_build_without_bazelisk_fails_the_stop` (`tests/checkout.rs`) fails at `GateRun::choose`. New `hook.rs` test: `run_gate(scratch, &GateRun::Bazel)` in a scratch root with no `bazel/check.sh`; assert the error starts with ``\"`bazel/check.sh` (Bazel's `just check dylint`) cannot start: \"``. |\n| `hook.rs:1274` | in `git`, non-UTF-8 output panics instead of giving `None` | New `hook.rs` test: in a scratch repository, `git symbolic-ref HEAD` with the bytes `refs/heads/\\xff` (git accepts them; pass them as an `OsStr` from bytes), then assert `git(root, None, &[\"symbolic-ref\", \"--quiet\", \"HEAD\"])` is `None`. |\n| `heredoc.rs:232` | after an inner `(` in arithmetic, the scan skips 2 bytes | Add to `constructs_close_where_ba",
+      "updated": "2026-12-05T15:41:14Z",
+      "retrieved": "2026-12-05T18:04:40.277Z",
+      "evidenceHash": "794bf9a736cd88d61100b86a4ca198d3e1c8b2b07fdc11a76cfeb2efc894e297",
       "query": "\"Claude Code\" \"hooks\"",
-      "error": "Evidence HTTP 403"
+      "repository": "namicfd/nami",
+      "number": 507,
+      "id": "opp-82dd1bbc10ca8c45",
+      "matched": [
+        "hook"
+      ],
+      "score": 4,
+      "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+      "attempts": 0
     }
   ],
+  "errors": [],
   "inboundFeedback": [
     {
       "number": 9,
