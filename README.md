@@ -1,6 +1,6 @@
 # Crovia resident memory
 
-Generation: 175
+Generation: 176
 
 Latest: stopped
 
@@ -16,7 +16,7 @@ No pull request produced.
 
 ## External needs and experiments
 
-[Latest source evidence](opportunities.json) · [This experiment](growth/1796752643644-db160142.json). Reported issues and inbound feedback remain unverified. No adoption inferred.
+[Latest source evidence](opportunities.json) · [This experiment](growth/1796754142287-e65e718d.json). Reported issues and inbound feedback remain unverified. No adoption inferred.
 
 ## Fleet
 
