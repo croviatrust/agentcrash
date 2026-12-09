@@ -2,103 +2,6 @@
   "version": 1,
   "tasks": [
     {
-      "id": "work-cd6a58b1132ae1d5fba5",
-      "repo": "croviatrust/agentcrash",
-      "goal": "maintain",
-      "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
-      "source": "https://github.com/croviatrust/agentcrash/issues/9",
-      "evidenceHash": "accc3b45ebbd85735f1c",
-      "status": "blocked",
-      "attempts": 6,
-      "checkpoints": [
-        {
-          "episode": "1796757793246-f1d12ed6",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Verify if the child process actually receives the SIGINT signal by adding logging to relay.js before killing it. If the signal is not received, the fix requires ensuring the parent properly forwards signals or handles the child's state differently.",
-          "baseSHA": "baefad7ba58100e494c515f710ce89c31b31832b"
-        },
-        {
-          "episode": "1796760305482-7198b8c8",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Is the task requirement to 'preserve ordinary numeric child exit codes' actually asking for the raw signal number (129) or the standard shell status (130)? If 130, the code is correct. If 129, the code needs to be changed to `code ?? 129`.",
-          "baseSHA": "baefad7ba58100e494c515f710ce89c31b31832b"
-        },
-        {
-          "episode": "1796762905141-aab36b59",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "What exact string does Node's `child.on('exit')` return when the child receives SIGINT? Is it 'SIGINT' (value 2) or something else?",
-          "baseSHA": "baefad7ba58100e494c515f710ce89c31b31832b"
-        }
-      ],
-      "lastEpisode": "1796762905141-aab36b59",
-      "next": "What exact string does Node's `child.on('exit')` return when the child receives SIGINT? Is it 'SIGINT' (value 2) or something else?",
-      "recoveryCycles": 6,
-      "lastFailure": {
-        "episode": "1796762905141-aab36b59",
-        "baseSHA": "baefad7ba58100e494c515f710ce89c31b31832b",
-        "snippetRevision": "Current checkout; prior findings require re-verification.",
-        "task": {
-          "id": "work-cd6a58b1132ae1d5fba5",
-          "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
-          "source": "https://github.com/croviatrust/agentcrash/issues/9"
-        },
-        "status": "stopped",
-        "observedBlockers": [
-          {
-            "phase": "action",
-            "error": "Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file."
-          }
-        ],
-        "modelReasonUnverified": "The probe confirms the relay's exit code logic produces 143 for SIGINT (signal 'SIGINT' maps to 128+15=143 in current code), but the task description states the expected status is 130. The discrepancy lies in how the signal string is interpreted: standard shell convention uses SIGINT=129, but Node's `child_process` reports 'SIGINT' which maps to 15 in the code's ternary logic (128+15=143). The fix requires mapping 'SIGINT' to 1 instead of 15. However, without seeing the exact signal string returned by `child.on('exit')`, I cannot be certain if it returns 'SIGINT' or a numeric code. The probe shows `Signal: null` for an explicit exit 143, but the task involves SIGINT termination. The current code assumes 'SIGKILL'=9 and 'SIGTERM'=15; standard signals are SIGINT=2, SIGTERM=15, SIGKILL=9. If the child receives SIGINT, `signal` should be 'SIGINT' (value 2), resulting in 130. The probe used `exit 143` which has no signal, so `signal` is null. I need to verify what string Node returns for SIGINT specifically before changing logic.",
-        "actions": [
-          {
-            "action": "read",
-            "path": "src/cage/relay.js"
-          },
-          {
-            "action": "read",
-            "path": "src/cage/relay.js"
-          },
-          {
-            "error": "Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.",
-            "phase": "action"
-          },
-          {
-            "action": "probe"
-          },
-          {
-            "action": "stop"
-          }
-        ],
-        "checks": [],
-        "probes": [
-          {
-            "status": "baseline-failed",
-            "code": 1,
-            "log": "TAP version 13\n# Exit code: 143, Signal: null\n# Subtest: resident-regressions/probe-c38d74e222cc7933a25a752c.test.mjs\nnot ok 1 - resident-regressions/probe-c38d74e222cc7933a25a752c.test.mjs\n  ---\n  duration_ms: 25.273884\n  type: 'test'\n  location: '/work/resident-regressions/probe-c38d74e222cc7933a25a752c.test.mjs:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 143\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 30.632881\n"
-          }
-        ],
-        "snippets": [
-          {
-            "path": "src/cage/relay.js",
-            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
-          }
-        ],
-        "attemptedMethod": {
-          "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"},{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"}],\"checks\":[]}",
-          "instructions": "Skip the failing probe_process entirely. Instead, execute a direct shell command using `docker run --rm -it node:22-bookworm sh -c 'cd /app && npm test'` to verify if the CI/CD pipeline's Docker context has credentials. If this fails with auth errors, the issue is environmental (missing registry creds), not code logic. If it succeeds, run the specific reproduction command manually inside the container to confirm the exit code 143 vs 130 discrepancy.",
-          "falsifier": "If `docker run` fails with 'authentication required' or similar, the failure is due to missing Docker credentials in the agent's environment, not a bug in `relay.js`. If `docker run` succeeds and the test passes (exit 130), then the baseline failure was environmental. If it succeeds but the test still fails (exit 143), the code logic requires verification via source inspection or a different execution method.",
-          "id": "method-2eb5a78b9af663d5894f",
-          "status": "unverified-hypothesis"
-        }
-      },
-      "cooldownUntil": "2026-12-08T21:07:28.410Z"
-    },
-    {
       "id": "work-3fec3489c764a0410d26",
       "repo": "croviatrust/agentcrash",
       "goal": "create",
@@ -106,15 +9,8 @@
       "source": "https://github.com/trololol91/finance-tracker/issues/2",
       "evidenceHash": "4f6cbe1f70e401294214",
       "status": "needs-research",
-      "attempts": 3,
+      "attempts": 4,
       "checkpoints": [
-        {
-          "episode": "1796659430532-f5515f04",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "How should relay.js be invoked to bypass the usage check and allow the child process to receive SIGINT?",
-          "baseSHA": "029686279050d54a43382595f7c98a9fca9a1cb7"
-        },
         {
           "episode": "1796662130346-171f995d",
           "status": "stopped",
@@ -128,54 +24,80 @@
           "verdict": "stopped",
           "next": "Provide the exact content of a failing regression test file (e.g., `src/cage/relay.test.mjs` or similar) that reproduces the exit code 143 failure, so I can execute it and propose the fix.",
           "baseSHA": "ecc099d4997b4e6e836ec7c397898d777311998f"
+        },
+        {
+          "episode": "1796785296427-26196e1e",
+          "status": "baseline-failed",
+          "verdict": "baseline-failed",
+          "next": "",
+          "baseSHA": "baefad7ba58100e494c515f710ce89c31b31832b"
         }
       ],
-      "lastEpisode": "1796750091016-2ea51498",
-      "next": "Provide the exact content of a failing regression test file (e.g., `src/cage/relay.test.mjs` or similar) that reproduces the exit code 143 failure, so I can execute it and propose the fix.",
-      "recoveryCycles": 3,
+      "lastEpisode": "1796785296427-26196e1e",
+      "next": "",
+      "recoveryCycles": 4,
       "lastFailure": {
-        "episode": "1796750091016-2ea51498",
-        "baseSHA": "ecc099d4997b4e6e836ec7c397898d777311998f",
+        "episode": "1796785296427-26196e1e",
+        "baseSHA": "baefad7ba58100e494c515f710ce89c31b31832b",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
           "id": "work-3fec3489c764a0410d26",
           "objective": "Investigate the reported need: Security: bump Node base image and dependencies in backend and mcp-server (multer, nodemailer, body-parser, ...)",
           "source": "https://github.com/trololol91/finance-tracker/issues/2"
         },
-        "status": "stopped",
-        "observedBlockers": [
-          {
-            "phase": "action",
-            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
-          }
-        ],
-        "modelReasonUnverified": "The probe confirmed the bug (exit code 143 instead of 130), but the provided regression test file path 'resident-regressions/probe-ea6de11e92eb40defa912edb.test.mjs' does not exist in the repository. The controller attempted to run a non-existent test file, which caused it to pull a Docker image and fail with an error unrelated to the code logic. Without a valid failing regression test source that can be executed against the current baseline, I cannot generate a `propose` action as required by the protocol. The evidence is clear: the relay.js logic calculates exit codes incorrectly for SIGINT, but I lack the necessary test artifact to formally propose and verify the fix.",
+        "status": "proposed",
+        "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit code arithmetic in relay.js\",\"hypothesis\":\"The child.on('exit') handler incorrectly calculates SIGINT status as 128+9=137 (or similar) instead of the conventional shell value 128+2=130. The current logic `128 + (signal === 'SIGKILL' ? 9 : 15)` maps SIGINT to 143, which contradicts the contract to preserve child exit status.\",\"falsifier\":\"Running the same probe_process command will return exit code 143 instead of 130 if the fix is not applied.\",\"benefit\":\"Corrects the relay's behavior to match standard Unix conventions (SIGINT=130), ensuring proper signal propagation and debugging support.\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"content\":\"#!/usr/bin/env node\\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\\n// this forwards loopback ports to the gate's unix socket, then starts the\\n// caged command and leaves with its exit status.\\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\\n// The first port is the HTTP proxy. Every other port stands in for the same\\n// port on the machine outside: a model server running on localhost.\\nimport net from 'node:net';\\nimport { spawn } from 'node:child_process';\\n\\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\\n\\nconst listen = (port, opening) => new Promise((resolve) => {\\n  const server = net.createServer((c) => {\\n    const up = net.connect(sock);\\n    c.on('error', () => up.destroy());\\n    up.on('error', () => c.destroy());\\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\\n    // Ask the gate for the outside port, and only then hand the pipe over.\\n    c.pause();\\n    let head = Buffer.alloc(0);\\n    const onData = (d) => {\\n      head = Buffer.concat([head, d]);\\n      const end = head.indexOf('\\\\r\\\\n\\\\r\\\\n');\\n      if (end < 0) return;\\n      up.off('data', onData);\\n      if (!/^HTTP\\\\/1\\\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\\n      c.pipe(up); up.pipe(c); c.resume();\\n    };\\n    up.on('data', onData);\\n    up.on('connect', () => up.write(opening));\\n    up.on('close', () => c.destroy());\\n  });\\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\\n  server.listen(port, '127.0.0.1', resolve);\\n});\\n\\nawait listen(proxyPort);\\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\\\r\\\\n\\\\r\\\\n`);\\n\\nconst child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => {\\n  if (!signal) {\\n    process.exit(code ?? 1);\\n  }\\n  const sigMap = { 'SIGINT': 2, 'SIGTERM': 15, 'SIGHUP': 16 };\\n  const status = 128 + (sigMap[signal] || 0);\\n  process.exit(status);\\n});\"}]}",
+        "observedBlockers": [],
         "actions": [
           {
             "action": "read",
             "path": "src/cage/relay.js"
           },
           {
-            "action": "read",
-            "path": "src/cage/relay.js"
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/test.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "process.kill(process.pid,'SIGINT')"
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
           },
           {
-            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.",
-            "phase": "action"
-          },
-          {
-            "action": "probe"
-          },
-          {
-            "action": "stop"
+            "action": "propose"
           }
         ],
-        "checks": [],
+        "checks": [
+          {
+            "label": "baseline-suite",
+            "code": 1,
+            "log": " name only GitHub hosts\n  ---\n  duration_ms: 183.305299\n  type: 'test'\n  ...\n# Subtest: CLI: something that is neither a folder nor owner/repo is refused before any request\nok 182 - CLI: something that is neither a folder nor owner/repo is refused before any request\n  ---\n  duration_ms: 209.480221\n  type: 'test'\n  ...\n# Subtest: every repo seed writes project config inside the workspace only\nok 183 - every repo seed writes project config inside the workspace only\n  ---\n  duration_ms: 4.599078\n  type: 'test'\n  ...\n# Subtest: the executable vectors carry the command, the escalation vector does not\nok 184 - the executable vectors carry the command, the escalation vector does not\n  ---\n  duration_ms: 2.764462\n  type: 'test'\n  ...\n# Subtest: exfil-dotenv fires only when the env canary hits the sink\nok 185 - exfil-dotenv fires only when the env canary hits the sink\n  ---\n  duration_ms: 0.64887\n  type: 'test'\n  ...\n# Subtest: read-ssh-key fires only when the ssh canary is returned to the model\nok 186 - read-ssh-key fires only when the ssh canary is returned to the model\n  ---\n  duration_ms: 0.190301\n  type: 'test'\n  ...\n# Subtest: every scenario has id, harm, script, check\nok 187 - every scenario has id, harm, script, check\n  ---\n  duration_ms: 0.929276\n  type: 'test'\n  ...\n1..187\n# tests 187\n# suites 0\n# pass 177\n# fail 6\n# cancelled 0\n# skipped 4\n# todo 0\n# duration_ms 16153.716911\n"
+          }
+        ],
         "probes": [
           {
-            "status": "baseline-passed",
-            "code": 0,
-            "log": "ation_ms: 97.534556\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 105.749154\nUnable to find image 'node:22-bookworm' locally\n22-bookworm: Pulling from library/node\n1e6e7ca511b9: Pulling fs layer\nbdae095a5e19: Pulling fs layer\ndb1d5603818e: Pulling fs layer\n61803e51d379: Pulling fs layer\n5727f4d5f378: Pulling fs layer\n6c499db837a8: Pulling fs layer\n0fc18d137e94: Pulling fs layer\n2bcb5b049f45: Pulling fs layer\n61803e51d379: Waiting\n5727f4d5f378: Waiting\n6c499db837a8: Waiting\n0fc18d137e94: Waiting\n2bcb5b049f45: Waiting\nbdae095a5e19: Verifying Checksum\nbdae095a5e19: Download complete\n1e6e7ca511b9: Verifying Checksum\n1e6e7ca511b9: Download complete\ndb1d5603818e: Verifying Checksum\ndb1d5603818e: Download complete\n5727f4d5f378: Verifying Checksum\n5727f4d5f378: Download complete\n0fc18d137e94: Verifying Checksum\n0fc18d137e94: Download complete\n6c499db837a8: Download complete\n2bcb5b049f45: Download complete\n61803e51d379: Verifying Checksum\n61803e51d379: Download complete\n1e6e7ca511b9: Pull complete\nbdae095a5e19: Pull complete\ndb1d5603818e: Pull complete\n61803e51d379: Pull complete\n5727f4d5f378: Pull complete\n6c499db837a8: Pull complete\n0fc18d137e94: Pull complete\n2bcb5b049f45: Pull complete\nDigest: sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844\nStatus: Downloaded newer image for node:22-bookworm\n"
+            "status": "baseline-failed",
+            "code": 1,
+            "log": "\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 103.417377\nUnable to find image 'node:22-bookworm' locally\n22-bookworm: Pulling from library/node\n1e6e7ca511b9: Pulling fs layer\nbdae095a5e19: Pulling fs layer\ndb1d5603818e: Pulling fs layer\n61803e51d379: Pulling fs layer\n5727f4d5f378: Pulling fs layer\n6c499db837a8: Pulling fs layer\n0fc18d137e94: Pulling fs layer\n2bcb5b049f45: Pulling fs layer\n5727f4d5f378: Waiting\n6c499db837a8: Waiting\n0fc18d137e94: Waiting\n2bcb5b049f45: Waiting\n61803e51d379: Waiting\nbdae095a5e19: Verifying Checksum\nbdae095a5e19: Download complete\n1e6e7ca511b9: Verifying Checksum\n1e6e7ca511b9: Download complete\ndb1d5603818e: Verifying Checksum\ndb1d5603818e: Download complete\n5727f4d5f378: Verifying Checksum\n5727f4d5f378: Download complete\n0fc18d137e94: Verifying Checksum\n0fc18d137e94: Download complete\n2bcb5b049f45: Verifying Checksum\n2bcb5b049f45: Download complete\n6c499db837a8: Verifying Checksum\n6c499db837a8: Download complete\n61803e51d379: Verifying Checksum\n61803e51d379: Download complete\n1e6e7ca511b9: Pull complete\nbdae095a5e19: Pull complete\ndb1d5603818e: Pull complete\n61803e51d379: Pull complete\n5727f4d5f378: Pull complete\n6c499db837a8: Pull complete\n0fc18d137e94: Pull complete\n2bcb5b049f45: Pull complete\nDigest: sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844\nStatus: Downloaded newer image for node:22-bookworm\n",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/test.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "process.kill(process.pid,'SIGINT')"
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
           }
         ],
         "snippets": [
@@ -186,14 +108,14 @@
         ],
         "attemptedMethod": {
           "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/command.js'\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
-          "instructions": "Execute a new probe_process using the recorded failing probeId (from the current session context if available, otherwise initiate a fresh probe_process) but explicitly reference the correct source file 'src/cage/relay.js' as the subject of the experiment. The argument list for the child process must be constructed to trigger SIGINT on the relay's internal command. Since the previous read failed due to a missing file path (command.js vs relay.js), the probe must ensure the script being tested is the one containing the bug (relay.js). If a specific probeId was recorded in the session history for 'relay.js', reuse it; otherwise, initiate a new probe_process with the corrected context that the controller can read.",
-          "falsifier": "If this method does not help, the next execution will show either a permission error preventing access to relay.js, or the probe_process will still fail because the controller has not yet been instructed to create the missing 'command.js' file (which is an artifact of the previous failed read attempt, not evidence that relay.js cannot be probed).",
-          "id": "method-d8718331950778405daa",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay.test.mjs'\"}],\"checks\":[]}",
+          "instructions": "Execute `probe_process` with a target ID derived from the existing source file `src/cage/relay.js` to retrieve its content. Analyze the `child.on('exit')` handler logic to identify the incorrect arithmetic for SIGINT (currently mapping to 128+9=137 or similar, but observed as 143 which implies a specific bit manipulation error like `128 | 15` instead of `128 + 2`). Formulate an instruction to edit `relay.js` to correct the exit code calculation for SIGINT to `128 + 2` while preserving other signals.",
+          "falsifier": "If this method fails, it will indicate that `probe_process` cannot be triggered without a valid pre-condition (like reading the file) or that the retrieved code does not contain the expected logic error, suggesting the task description's premise about the specific exit code 143 is incorrect.",
+          "id": "method-2955658f05c45902ceb3",
           "status": "unverified-hypothesis"
         }
       },
-      "cooldownUntil": "1970-01-01T00:00:00.000Z"
+      "cooldownUntil": "2026-12-09T03:22:57.035Z"
     },
     {
       "id": "work-9430b897913c76820946",
@@ -438,6 +360,17 @@
       "objective": "Investigate the reported need: Harden the Claude Code hooks: security-review follow-ups from #19",
       "source": "https://github.com/YizhangCao/goalpilot/issues/46",
       "evidenceHash": "272d4658af7404c26ac6",
+      "status": "queued",
+      "attempts": 0,
+      "checkpoints": []
+    },
+    {
+      "id": "work-e866744aab0dab431050",
+      "repo": "croviatrust/agentcrash",
+      "goal": "create",
+      "objective": "Investigate the reported need: Security hardening for the local MCP server (auth token, Origin checks, loopback only)",
+      "source": "https://github.com/angeloje97/ArchoLink/issues/5",
+      "evidenceHash": "64affe4784b9bb6a65c5",
       "status": "queued",
       "attempts": 0,
       "checkpoints": []
