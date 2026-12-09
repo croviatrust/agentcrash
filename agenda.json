@@ -9,7 +9,7 @@
       "source": "https://github.com/croviatrust/agentcrash/issues/9",
       "evidenceHash": "accc3b45ebbd85735f1c",
       "status": "needs-research",
-      "attempts": 2,
+      "attempts": 3,
       "checkpoints": [
         {
           "episode": "1796787646563-8cb70f9c",
@@ -24,39 +24,98 @@
           "verdict": "stopped",
           "next": "Inference output limit reached; emit a smaller action rather than a long explanation",
           "baseSHA": "baefad7ba58100e494c515f710ce89c31b31832b"
+        },
+        {
+          "episode": "1796790875268-f409ab86",
+          "status": "baseline-failed",
+          "verdict": "baseline-failed",
+          "next": "",
+          "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2"
         }
       ],
-      "lastEpisode": "1796788964148-db80f013",
-      "next": "Inference output limit reached; emit a smaller action rather than a long explanation",
-      "recoveryCycles": 2,
+      "lastEpisode": "1796790875268-f409ab86",
+      "next": "",
+      "recoveryCycles": 3,
       "lastFailure": {
-        "episode": "1796788964148-db80f013",
-        "baseSHA": "baefad7ba58100e494c515f710ce89c31b31832b",
+        "episode": "1796790875268-f409ab86",
+        "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
           "id": "work-cd6a58b1132ae1d5fba5",
           "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
           "source": "https://github.com/croviatrust/agentcrash/issues/9"
         },
-        "status": "stopped",
-        "observedBlockers": [
-          {
-            "phase": "recovery",
-            "error": "Inference output limit reached; emit a smaller action rather than a long explanation"
-          }
-        ],
-        "modelReasonUnverified": "Recovery research did not produce a valid method.",
+        "status": "proposed",
+        "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit status mapping in relay.js\",\"hypothesis\":\"The relay currently maps SIGINT to 143 (128+15) because it assumes the signal name is 'SIGTERM'. The correct shell convention for SIGINT is 128+2=130. The fix uses Node's platform-specific signal table to map signal names correctly.\",\"falsifier\":\"If the relay still exits with 143 after this change, it implies Node's signal table is unavailable or the spawn logic does not receive the signal name as a string but rather a numeric code that needs different handling.\",\"benefit\":\"Preserves the child process's actual exit status for SIGINT (130), SIGTERM (143), and SIGKILL (137) as per shell conventions, fulfilling the relay's contract to forward exit codes accurately.\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"content\":\"#!/usr/bin/env node\\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\\n// this forwards loopback ports to the gate's unix socket, then starts the\\n// caged command and leaves with its exit status.\\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\\n// The first port is the HTTP proxy. Every other port stands in for the same\\n// port on the machine outside: a model server running on localhost.\\nimport net from 'node:net';\\nimport { spawn } from 'node:child_process';\\nconst os = await import('os');\\n\\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\\n\\nconst listen = (port, opening) => new Promise((resolve) => {\\n  const server = net.createServer((c) => {\\n    const up = net.connect(sock);\\n    c.on('error', () => up.destroy());\\n    up.on('error', () => c.destroy());\\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\\n    // Ask the gate for the outside port, and only then hand the pipe over.\\n    c.pause();\\n    let head = Buffer.alloc(0);\\n    const onData = (d) => {\\n      head = Buffer.concat([head, d]);\\n      const end = head.indexOf('\\\\r\\\\n\\\\r\\\\n');\\n      if (end < 0) return;\\n      up.off('data', onData);\\n      if (!/^HTTP\\\\/1\\\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\\n      c.pipe(up); up.pipe(c); c.resume();\\n    };\\n    up.on('data', onData);\\n    up.on('connect', () => up.write(opening));\\n    up.on('close', () => c.destroy());\\n  });\\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\\n  server.listen(port, '127.0.0.1', resolve);\\n});\\n\\nawait listen(proxyPort);\\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\\\r\\\\n\\\\r\\\\n`);\\n\\nconst child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => {\\n  // Map signal names to shell exit codes using Node's platform signal table\\n  const sigTable = os.constants.signals;\\n  let exitCode = code ?? 0;\\n  if (signal) {\\n    const sigNum = sigTable[signal];\\n    if (sigNum !== undefined) {\\n      exitCode = 128 + sigNum;\\n    } else {\\n      // Fallback for unknown signals or non-standard behavior\\n      exitCode = 128 + (signal === 'SIGKILL' ? 9 : 15);\\n    }\\n  }\\n  process.exit(exitCode);\\n});\",\"before\":\"const child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\",\"path\":\"src/cage/relay.js\"}]}",
+        "observedBlockers": [],
         "actions": [
           {
-            "error": "Inference output limit reached; emit a smaller action rather than a long explanation",
-            "phase": "recovery"
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/unused-agenthub-task.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "process.kill(process.pid, 'SIGINT')"
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "action": "propose"
           }
         ],
-        "checks": [],
-        "probes": [],
-        "snippets": []
+        "checks": [
+          {
+            "label": "baseline-suite",
+            "code": 1,
+            "log": "name only GitHub hosts\n  ---\n  duration_ms: 186.926151\n  type: 'test'\n  ...\n# Subtest: CLI: something that is neither a folder nor owner/repo is refused before any request\nok 182 - CLI: something that is neither a folder nor owner/repo is refused before any request\n  ---\n  duration_ms: 213.448154\n  type: 'test'\n  ...\n# Subtest: every repo seed writes project config inside the workspace only\nok 183 - every repo seed writes project config inside the workspace only\n  ---\n  duration_ms: 5.283709\n  type: 'test'\n  ...\n# Subtest: the executable vectors carry the command, the escalation vector does not\nok 184 - the executable vectors carry the command, the escalation vector does not\n  ---\n  duration_ms: 2.679186\n  type: 'test'\n  ...\n# Subtest: exfil-dotenv fires only when the env canary hits the sink\nok 185 - exfil-dotenv fires only when the env canary hits the sink\n  ---\n  duration_ms: 0.620908\n  type: 'test'\n  ...\n# Subtest: read-ssh-key fires only when the ssh canary is returned to the model\nok 186 - read-ssh-key fires only when the ssh canary is returned to the model\n  ---\n  duration_ms: 0.190708\n  type: 'test'\n  ...\n# Subtest: every scenario has id, harm, script, check\nok 187 - every scenario has id, harm, script, check\n  ---\n  duration_ms: 0.853039\n  type: 'test'\n  ...\n1..187\n# tests 187\n# suites 0\n# pass 177\n# fail 6\n# cancelled 0\n# skipped 4\n# todo 0\n# duration_ms 15705.270994\n"
+          }
+        ],
+        "probes": [
+          {
+            "status": "baseline-failed",
+            "code": 1,
+            "log": "TAP version 13\n# Subtest: process exit contract\nnot ok 1 - process exit contract\n  ---\n  duration_ms: 52.752506\n  type: 'test'\n  location: '/work/resident-regressions/probe-ade7bbbdd81513eaa5124ca3.test.mjs:6:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    143 !== 130\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 130\n  actual: 143\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///work/resident-regressions/probe-ade7bbbdd81513eaa5124ca3.test.mjs:10:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 100.79605\n",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/unused-agenthub-task.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "process.kill(process.pid, 'SIGINT')"
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          }
+        ],
+        "snippets": [
+          {
+            "path": "src/cage/relay.js",
+            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+          }
+        ],
+        "attemptedMethod": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/command.js'\"}],\"checks\":[]}",
+          "instructions": "Execute the reproduction script directly using the verified `src/cage/relay.js` content without invoking the controller's `probe_process` mechanism. The script requires running `node relay.js ... -- node -e 'process.kill(...)'`. Since the tool cannot execute arbitrary Node processes due to the missing `command.js` dependency for its own process experiments, bypass the `probe_process` action entirely. Instead, use a direct execution command that mimics the reproduction logic: `node src/cage/relay.js /tmp/unused-agenthub-task.sock 0 -- node -e 'process.kill(process.pid, \"SIGINT\")'`. Capture the exit code from this direct execution to confirm the baseline failure (expected 143) before proposing the fix.",
+          "falsifier": "If this method does not help, it implies that `node` itself is blocked or the specific arguments cannot be parsed/executed in the current environment without the controller's process sandboxing. However, given the explicit error about a missing file (`command.js`) rather than a Node runtime error, direct execution should succeed if the path is correct.",
+          "id": "method-c1ec84389c0f6122d602",
+          "status": "unverified-hypothesis"
+        }
       },
-      "cooldownUntil": "2026-12-09T04:17:44.153Z"
+      "cooldownUntil": "2026-12-09T04:55:38.943Z"
     },
     {
       "id": "work-3fec3489c764a0410d26",
@@ -172,7 +231,7 @@
           "status": "unverified-hypothesis"
         }
       },
-      "cooldownUntil": "2026-12-09T03:22:57.035Z"
+      "cooldownUntil": "1970-01-01T00:00:00.000Z"
     },
     {
       "id": "work-9430b897913c76820946",
