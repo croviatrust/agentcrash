@@ -230,10 +230,19 @@ For an existing file, prefer {"path":"src/file.js","before":"exact unique old te
   const reads = new Set();
   const actions = new Set();
   const completeReads = new Map(), probeSources = new Map();
+  const visibleReads = new WeakMap();
   let timeoutRecoveryOffered = false;
   const evidence = new Map();
   for (let turn = 0; turn < turnBudget; turn++) {
-    while (JSON.stringify(messages).length > 28000 && messages.length > 4) messages.splice(2, 2);
+    while (JSON.stringify(messages).length > 28000 && messages.length > 4) {
+      for (const removed of messages.splice(2, 2)) {
+        const read = visibleReads.get(removed);
+        if (read) {
+          actions.delete(read.actionKey);
+          if (read.complete) completeReads.delete(read.key);
+        }
+      }
+    }
     if (turn === turnBudget - 2) messages.push({ role: 'user', content: 'Investigation time is over. The final two turns are reserved for a decision. Return propose with a concrete falsifiable change, or stop with evidence-linked findings and a precise next question. Do not read or search again. An honest unresolved question is better than an invented improvement.' });
     let answer, phase = 'inference';
     try {
@@ -336,7 +345,11 @@ For an existing file, prefer {"path":"src/file.js","before":"exact unique old te
           if (result.length === 8) break;
         }
       } else throw new Error('Unknown action');
-      messages.push({ role: 'user', content: JSON.stringify({ evidence: result, turnsLeft: turnBudget - turn - 1 }) });
+      const message = { role: 'user', content: JSON.stringify({ evidence: result, turnsLeft: turnBudget - turn - 1 }) };
+      messages.push(message);
+      if (answer.action === 'read') {
+        visibleReads.set(message, { actionKey, key: `${answer.repository || 'self'}:${answer.path}`, complete: result.complete });
+      }
     } catch (error) {
       episode.trace.push({ turn, phase, error: error.message });
       messages.push({ role: 'user', content: JSON.stringify({ phase, error: error.message, instruction: phase === 'inference' ? 'Only the model generation failed; prior tool results remain valid. Continue from the last evidence with a small executable action. This is not a file-read error.' : 'Correct this specific action; other tools remain available. A repeated read does not prevent probe/probe_process or creation of a new regression in propose. Reuse a failing probeId if already recorded. Stop only for an actual unresolved blocker.' }) });
@@ -345,7 +358,15 @@ For an existing file, prefer {"path":"src/file.js","before":"exact unique old te
       }
     }
     // Keep the immutable mission, initial snapshot and most recent evidence.
-    while (JSON.stringify(messages).length > 28000 && messages.length > 4) messages.splice(2, 2);
+    while (JSON.stringify(messages).length > 28000 && messages.length > 4) {
+      for (const removed of messages.splice(2, 2)) {
+        const read = visibleReads.get(removed);
+        if (read) {
+          actions.delete(read.actionKey);
+          if (read.complete) completeReads.delete(read.key);
+        }
+      }
+    }
   }
   if (!episode.proposal && !episode.reason) episode.reason = 'Turn budget exhausted without a valid experiment.';
   episode.observedBlockers = episode.trace.filter(t => t.error).slice(-4).map(({ phase, error }) => ({ phase, error: error.slice(0, 300) }));
