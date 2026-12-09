@@ -2,142 +2,6 @@
   "version": 1,
   "tasks": [
     {
-      "id": "work-cd6a58b1132ae1d5fba5",
-      "repo": "croviatrust/agentcrash",
-      "goal": "maintain",
-      "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
-      "source": "https://github.com/croviatrust/agentcrash/issues/9",
-      "evidenceHash": "accc3b45ebbd85735f1c",
-      "status": "blocked",
-      "attempts": 6,
-      "checkpoints": [
-        {
-          "episode": "1796793303005-0cf77a96",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Execute a new probe_process with valid arguments (`/tmp/x /tmp/y -- node -e ...`) to confirm the exit code is 143 for SIGINT, then propose the explicit mapping change.",
-          "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2"
-        },
-        {
-          "episode": "1796795339391-1769eacf",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "The probe failed due to incorrect command-line argument parsing in relay.js (expects `--` separator but received it embedded in the command string), not a signal handling bug. The observed exit code 2 confirms the script is rejecting arguments, preventing any child process from running to generate the SIGINT signal. The actual signal handling logic at line 36 remains untested because the process never starts.",
-          "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2"
-        },
-        {
-          "episode": "1796797310887-56ff1219",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Turn budget exhausted without a valid experiment.",
-          "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2"
-        }
-      ],
-      "lastEpisode": "1796797310887-56ff1219",
-      "next": "Turn budget exhausted without a valid experiment.",
-      "recoveryCycles": 6,
-      "lastFailure": {
-        "episode": "1796797310887-56ff1219",
-        "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2",
-        "snippetRevision": "Current checkout; prior findings require re-verification.",
-        "task": {
-          "id": "work-cd6a58b1132ae1d5fba5",
-          "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
-          "source": "https://github.com/croviatrust/agentcrash/issues/9"
-        },
-        "status": "stopped",
-        "observedBlockers": [
-          {
-            "phase": "action",
-            "error": "Read the Node script before requesting a process experiment"
-          },
-          {
-            "phase": "action",
-            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
-          },
-          {
-            "phase": "inference",
-            "error": "Inference HTTP 500"
-          },
-          {
-            "phase": "action",
-            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
-          }
-        ],
-        "modelReasonUnverified": "Turn budget exhausted without a valid experiment.",
-        "actions": [
-          {
-            "action": "probe_process"
-          },
-          {
-            "error": "Read the Node script before requesting a process experiment",
-            "phase": "action"
-          },
-          {
-            "action": "read",
-            "path": "src/cage/relay.js"
-          },
-          {
-            "action": "probe_process",
-            "processContract": {
-              "script": "src/cage/relay.js",
-              "args": [
-                "/tmp/unused-agenthub-task.sock",
-                "0",
-                "--",
-                null
-              ],
-              "expectedExit": 2,
-              "timeoutMs": 5000
-            }
-          },
-          {
-            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.",
-            "phase": "action"
-          },
-          {
-            "error": "Inference HTTP 500",
-            "phase": "inference"
-          },
-          {
-            "action": "probe_process",
-            "processContract": {
-              "script": "src/cage/relay.js",
-              "args": [
-                "/tmp/unused-agenthub-task.sock",
-                "0",
-                "--",
-                null
-              ],
-              "expectedExit": 2,
-              "timeoutMs": 5000
-            }
-          },
-          {
-            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.",
-            "phase": "action"
-          }
-        ],
-        "checks": [],
-        "probes": [],
-        "snippets": [
-          {
-            "path": "src/cage/relay.js",
-            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
-          }
-        ],
-        "attemptedMethod": {
-          "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
-          "instructions": "Execute a new probe_process with the same script and args as the failed baseline, but update the expectedExit value from 1 to 2. This isolates whether the failure is due to the signal mapping logic or another factor. If this new test passes while the old one fails, it confirms the specific code path needs fixing.",
-          "falsifier": "If the new probe_process with expectedExit=2 also returns exit code 1 (or any non-zero) due to Docker pull failures, then the environment is not ready and the task cannot proceed until the image is pulled. If it returns exit code 2, the signal mapping logic is confirmed broken.",
-          "id": "method-890aeb9aecfe8abd538a",
-          "status": "unverified-hypothesis"
-        }
-      },
-      "cooldownUntil": "2026-12-09T06:39:47.721Z"
-    },
-    {
       "id": "work-3fec3489c764a0410d26",
       "repo": "croviatrust/agentcrash",
       "goal": "create",
@@ -499,6 +363,142 @@
       "status": "queued",
       "attempts": 0,
       "checkpoints": []
+    },
+    {
+      "id": "work-cd6a58b1132ae1d5fba5",
+      "repo": "croviatrust/agentcrash",
+      "goal": "maintain",
+      "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+      "source": "https://github.com/croviatrust/agentcrash/issues/9",
+      "evidenceHash": "accc3b45ebbd85735f1c",
+      "status": "blocked",
+      "attempts": 6,
+      "checkpoints": [
+        {
+          "episode": "1796793303005-0cf77a96",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "Execute a new probe_process with valid arguments (`/tmp/x /tmp/y -- node -e ...`) to confirm the exit code is 143 for SIGINT, then propose the explicit mapping change.",
+          "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2"
+        },
+        {
+          "episode": "1796795339391-1769eacf",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "The probe failed due to incorrect command-line argument parsing in relay.js (expects `--` separator but received it embedded in the command string), not a signal handling bug. The observed exit code 2 confirms the script is rejecting arguments, preventing any child process from running to generate the SIGINT signal. The actual signal handling logic at line 36 remains untested because the process never starts.",
+          "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2"
+        },
+        {
+          "episode": "1796797310887-56ff1219",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "Turn budget exhausted without a valid experiment.",
+          "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2"
+        }
+      ],
+      "lastEpisode": "1796797310887-56ff1219",
+      "next": "Turn budget exhausted without a valid experiment.",
+      "recoveryCycles": 6,
+      "lastFailure": {
+        "episode": "1796797310887-56ff1219",
+        "baseSHA": "11a76aa10dc0e73f1525ab76a7dbe0dd2abab3d2",
+        "snippetRevision": "Current checkout; prior findings require re-verification.",
+        "task": {
+          "id": "work-cd6a58b1132ae1d5fba5",
+          "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+          "source": "https://github.com/croviatrust/agentcrash/issues/9"
+        },
+        "status": "stopped",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "action",
+            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
+          },
+          {
+            "phase": "inference",
+            "error": "Inference HTTP 500"
+          },
+          {
+            "phase": "action",
+            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
+          }
+        ],
+        "modelReasonUnverified": "Turn budget exhausted without a valid experiment.",
+        "actions": [
+          {
+            "action": "probe_process"
+          },
+          {
+            "error": "Read the Node script before requesting a process experiment",
+            "phase": "action"
+          },
+          {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/unused-agenthub-task.sock",
+                "0",
+                "--",
+                null
+              ],
+              "expectedExit": 2,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.",
+            "phase": "action"
+          },
+          {
+            "error": "Inference HTTP 500",
+            "phase": "inference"
+          },
+          {
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/unused-agenthub-task.sock",
+                "0",
+                "--",
+                null
+              ],
+              "expectedExit": 2,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.",
+            "phase": "action"
+          }
+        ],
+        "checks": [],
+        "probes": [],
+        "snippets": [
+          {
+            "path": "src/cage/relay.js",
+            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+          }
+        ],
+        "attemptedMethod": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+          "instructions": "Execute a new probe_process with the same script and args as the failed baseline, but update the expectedExit value from 1 to 2. This isolates whether the failure is due to the signal mapping logic or another factor. If this new test passes while the old one fails, it confirms the specific code path needs fixing.",
+          "falsifier": "If the new probe_process with expectedExit=2 also returns exit code 1 (or any non-zero) due to Docker pull failures, then the environment is not ready and the task cannot proceed until the image is pulled. If it returns exit code 2, the signal mapping logic is confirmed broken.",
+          "id": "method-890aeb9aecfe8abd538a",
+          "status": "unverified-hypothesis"
+        }
+      },
+      "cooldownUntil": "2026-12-09T06:39:47.721Z"
     }
   ]
 }
