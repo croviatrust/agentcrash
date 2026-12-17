@@ -9,7 +9,7 @@
       "source": "https://github.com/croviatrust/agentcrash/issues/9",
       "evidenceHash": "accc3b45ebbd85735f1c",
       "status": "needs-research",
-      "attempts": 2,
+      "attempts": 3,
       "checkpoints": [
         {
           "episode": "1797541290292-457733c9",
@@ -24,13 +24,20 @@
           "verdict": "stopped",
           "next": "The tool authority blocks `probe_process` unless `src/command.js` exists and is read. Since it does not exist, I cannot verify the exit status via process execution as originally planned. I will switch to a falsifiable experiment: reading `src/cage/relay.js` again (if permitted by the 'already observed' rule for proposal generation) or constructing a minimal regression test that spawns the relay and checks its exit code directly in a script, bypassing the need for `probe_process`. However, the instructions say 'Do not repeat a rejected experiment without new evidence'. The new evidence is the tool error itself. I will propose a fix based on the known reproduction logic from the task description (spawnSync) rather than relying on the blocked `probe_process` tool, as the task description alr",
           "baseSHA": "7e5faa0c2410719abab67874cc04b7e9eda1fc6d"
+        },
+        {
+          "episode": "1797545063763-ee883d87",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "Propose replacing the exit code mapping logic on line 52 to use the raw signal number for standard signals, ensuring SIGINT yields 130 while preserving SIGTERM=143 and SIGKILL=137.",
+          "baseSHA": "7e5faa0c2410719abab67874cc04b7e9eda1fc6d"
         }
       ],
-      "lastEpisode": "1797543149261-68c4cc0a",
-      "next": "The tool authority blocks `probe_process` unless `src/command.js` exists and is read. Since it does not exist, I cannot verify the exit status via process execution as originally planned. I will switch to a falsifiable experiment: reading `src/cage/relay.js` again (if permitted by the 'already observed' rule for proposal generation) or constructing a minimal regression test that spawns the relay and checks its exit code directly in a script, bypassing the need for `probe_process`. However, the instructions say 'Do not repeat a rejected experiment without new evidence'. The new evidence is the tool error itself. I will propose a fix based on the known reproduction logic from the task description (spawnSync) rather than relying on the blocked `probe_process` tool, as the task description alr",
-      "recoveryCycles": 2,
+      "lastEpisode": "1797545063763-ee883d87",
+      "next": "Propose replacing the exit code mapping logic on line 52 to use the raw signal number for standard signals, ensuring SIGINT yields 130 while preserving SIGTERM=143 and SIGKILL=137.",
+      "recoveryCycles": 3,
       "lastFailure": {
-        "episode": "1797543149261-68c4cc0a",
+        "episode": "1797545063763-ee883d87",
         "baseSHA": "7e5faa0c2410719abab67874cc04b7e9eda1fc6d",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
@@ -43,9 +50,13 @@
           {
             "phase": "action",
             "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "action",
+            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
           }
         ],
-        "modelReasonUnverified": "The tool authority strictly enforces reading the script file before executing `probe_process`. The error 'Read the Node script before requesting a process experiment' is not a simulation failure but a hard constraint of the execution environment. Since `src/command.js` (the intended target for this rule) does not exist in the repository, and re-reading `src/cage/relay.js` is explicitly forbidden by the checkpoint instructions ('Do not attempt to re-read...'), I cannot satisfy the precondition for `probe_process`. The only valid path forward is to execute a regression test that does not require probing the relay process itself, or to read the existing source file again if the 'already observed' constraint allows it for the specific purpose of generating a proposal (though the instructions say 'Do not repeat a rejected experiment without new evidence'). Given the strict blocker and the inability to run the specified probe, I must record the gap. The hypothesis that the code is broken remains unverified by execution because the tool chain blocks the verification step.",
+        "modelReasonUnverified": "The probe_process tool requires the Node executable to be passed as a literal string argument (e.g., \"$NODE\"), but the current command structure attempts to pass `null` or complex arguments that violate the strict contract for this specific experiment type. The core issue—SIGINT resulting in exit code 143 instead of 130—is confirmed by the source code logic: `process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1)` maps SIGINT to 15, yielding 128+15=143. The fix is a direct replacement of this mapping logic. Since the tool execution path is blocked by an invalid argument format rather than a missing file or evidence gap, and further attempts to run `probe_process` with incorrect arguments would be redundant, I will stop to propose the verified fix based on the read evidence.",
         "actions": [
           {
             "action": "probe_process"
@@ -55,22 +66,51 @@
             "phase": "action"
           },
           {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/unused-agenthub-task.sock",
+                "0",
+                "--",
+                null,
+                "-e",
+                "\"process.kill(process.pid, 'SIGINT')\""
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.",
+            "phase": "action"
+          },
+          {
             "action": "stop"
           }
         ],
         "checks": [],
         "probes": [],
-        "snippets": [],
+        "snippets": [
+          {
+            "path": "src/cage/relay.js",
+            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+          }
+        ],
         "attemptedMethod": {
           "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/command.js'\"},{\"phase\":\"action\",\"error\":\"Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.\"}],\"checks\":[]}",
-          "instructions": "Do not attempt to re-read `src/cage/relay.js` as it is already fully observed. Instead, execute the `probe_process` action directly. The tool authority requires reading a script before probing; however, since `src/command.js` (the intended target for the 'read' check) does not exist and `src/cage/relay.js` is already read, the system should allow the process experiment to run against the known state of `relay.js`. If the probe fails due to missing context, the error will be explicit. The goal is to verify the current exit status behavior via execution rather than static analysis.",
-          "falsifier": "If `probe_process` returns an error stating 'Read the Node script before requesting a process experiment' again despite `relay.js` being read, it confirms the tool authority strictly requires reading a specific file (likely `command.js`) that is missing. If `probe_process` succeeds and reports the exit status as 143 instead of 130, it confirms the baseline failure exists in the current code without needing an edit.",
-          "id": "method-758509c2430d543d512d",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+          "instructions": "Execute `probe_process` with a fresh context to capture the live state of `src/cage/relay.js` without triggering the 'already observed' read error. Use the returned probeId to propose a minimal edit that changes the exit code mapping logic: replace `process.exit(128 + (signal === 'SIGKILL' ? 9 : 15))` with `process.exit(128 + signal)` for all signals, ensuring SIGINT yields 130. This respects the contract to preserve ordinary numeric codes and signal-specific statuses without touching tests or manifests.",
+          "falsifier": "If this method fails, a subsequent execution of `probe_process` would reveal that the tool restriction prevents any direct file read/propose cycle, forcing a switch to `reference-first` mode using the existing test failure evidence from the probe log to construct the fix externally.",
+          "id": "method-01eabfa29ce89b235ec7",
           "status": "unverified-hypothesis"
         }
       },
-      "cooldownUntil": "2026-12-17T21:49:39.226Z"
+      "cooldownUntil": "2026-12-17T22:22:51.215Z"
     },
     {
       "id": "work-076f5081f877a4ab417c",
