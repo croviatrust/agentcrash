@@ -1,0 +1,933 @@
+{
+  "id": "1797581565771-b6ca5f6d",
+  "repo": "croviatrust/agentcrash",
+  "baseSHA": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+  "siblingSHA": "85e8a4109868b9fd9b7061c244cfcebe7093658b",
+  "focus": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+  "started": "2026-12-18T08:12:45.776Z",
+  "status": "stopped",
+  "probes": [
+    {
+      "sourceSHA": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+      "testHash": "6df3c0b745b547d877912abf5e3fb13ce93727d50516ca7ca334b04277f19d0b",
+      "status": "baseline-passed",
+      "code": 0,
+      "log": "TAP version 13\n# 143\n# Subtest: resident-regressions/probe-ae44fa6f6a58d07ed01b4fd0.test.mjs\nok 1 - resident-regressions/probe-ae44fa6f6a58d07ed01b4fd0.test.mjs\n  ---\n  duration_ms: 69.283847\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 74.444529\n",
+      "note": "A failing baseline may be an invalid test, import or compiler error; inspect diagnostics. It is not a verified bug.",
+      "probeId": "probe-1"
+    }
+  ],
+  "reason": "The probe passed but printed '143' instead of the expected '130', confirming the bug exists in the current code without needing further reads.",
+  "findings": [
+    {
+      "path": "src/cage/relay.js",
+      "repository": "self",
+      "sha": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+      "note": "Line 28: `process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1);` maps SIGINT to 15, but the convention is 128+2=130. The probe output shows 143, which suggests a different signal mapping or logic path is active that needs inspection before proposing.",
+      "confidence": "unverified observation"
+    }
+  ],
+  "next": "Inspect the exact signal handling logic in relay.js to determine why SIGINT yields 143 instead of 130, then propose the fix.",
+  "observedBlockers": [
+    {
+      "phase": "action",
+      "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+    }
+  ],
+  "finished": "2026-12-18T08:16:11.286Z",
+  "commitment": {
+    "id": "work-cd6a58b1132ae1d5fba5",
+    "goal": "maintain",
+    "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+    "source": "https://github.com/croviatrust/agentcrash/issues/9",
+    "evidenceHash": "accc3b45ebbd85735f1c",
+    "attempts": 1,
+    "recoveryRequired": true,
+    "next": "",
+    "checkpoints": [
+      {
+        "episode": "1797579387255-38a57385",
+        "status": "baseline-failed",
+        "verdict": "baseline-failed",
+        "next": "",
+        "baseSHA": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c"
+      }
+    ]
+  },
+  "opportunity": {
+    "id": "opp-1f49d0b29a128d51",
+    "url": "https://github.com/Esonhugh/claude-code/issues/1747",
+    "title": "feat(parity): 官方 Claude Code 2.1.333–2.1.352 增量特性与修复对齐追踪（C: 权限/沙箱/Hooks, D: 插件/MCP, E: 网关/多Provider/版本基线）",
+    "evidenceHash": "0a89f451b7e0eb6f5e2470100d73392bf5273520a3106c7b54e7f631b3a0a3dc",
+    "updated": "2026-12-18T07:57:39Z",
+    "evidenceLevel": "reported open issue; neither validated demand nor endorsement"
+  },
+  "research": {
+    "sources": [
+      {
+        "kind": "repository",
+        "repository": "croviatrust/agentcrash",
+        "revision": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+        "path": "src/cage/relay.js",
+        "url": "https://github.com/croviatrust/agentcrash/blob/bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c/src/cage/relay.js",
+        "license": "Apache-2.0",
+        "sha256": "1976e2c8a1070e80b95fd62f1b22217c14dd9f5e24ece7e0db4b1d7cd6f6e76c",
+        "retrieved": "2026-12-18T08:12:44.872Z",
+        "excerpt": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n",
+        "truncated": false,
+        "trust": "untrusted evidence; license is metadata, not copying permission"
+      },
+      {
+        "kind": "repository",
+        "repository": "nodejs/node",
+        "revision": "6c2add42ae2dbc9acf493b31971f1500da41f353",
+        "path": "lib/internal/child_process.js",
+        "url": "https://github.com/nodejs/node/blob/6c2add42ae2dbc9acf493b31971f1500da41f353/lib/internal/child_process.js",
+        "license": "NOASSERTION",
+        "sha256": "8ebb4a4a01e70b807fdf47814ce8d4b526ede0541a445ec71182f977492683a8",
+        "retrieved": "2026-12-18T08:12:45.708Z",
+        "excerpt": "'use strict';\n\nconst {\n  ArrayIsArray,\n  ArrayPrototypePush,\n  ArrayPrototypeReduce,\n  ArrayPrototypeSlice,\n  FunctionPrototype,\n  FunctionPrototypeCall,\n  ObjectSetPrototypeOf,\n  ReflectApply,\n  StringPrototypeSlice,\n  Symbol,\n  SymbolDispose,\n  Uint8Array,\n} = primordials;\n\nconst {\n  ErrnoException,\n  codes: {\n    ERR_INVALID_ARG_TYPE,\n    ERR_INVALID_ARG_VALUE,\n    ERR_INVALID_HANDLE_TYPE,\n    ERR_INVALID_SYNC_FORK_INPUT,\n    ERR_IPC_CHANNEL_CLOSED,\n    ERR_IPC_DISCONNECTED,\n    ERR_IPC_ONE_PIPE,\n    ERR_IPC_SYNC_FORK,\n    ERR_MISSING_ARGS,\n  },\n} = require('internal/errors');\nconst {\n  validateArray,\n  validateObject,\n  validateOneOf,\n  validateString,\n} = require('internal/validators');\nconst EventEmitter = require('events');\nconst net = require('net');\nconst dgram = require('dgram');\nconst inspect = require('internal/util/inspect').inspect;\nconst assert = require('internal/assert');\n\nconst { Process, constants: processConstants } = internalBinding('process_wrap');\nconst {\n  WriteWrap,\n  kReadBytesOrError,\n  kArrayBufferOffset,\n  kLastWriteWasAsync,\n  streamBaseState,\n} = internalBinding('stream_wrap');\nconst { Pipe, constants: PipeConstants } = internalBinding('pipe_wrap');\nconst { TCP } = internalBinding('tcp_wrap');\nconst { TTY } = internalBinding('tty_wrap');\nconst { UDP } = internalBinding('udp_wrap');\nconst SocketList = require('internal/socket_list');\nconst {\n  kDeserialize,\n  kTransfer,\n} = require('internal/worker/js_transferable');\nconst { owner_symbol } = require('internal/async_hooks').symbols;\nconst { convertToValidSignal } = require('internal/util');\nconst { isArrayBufferView } = require('internal/util/types');\nconst spawn_sync = internalBinding('spawn_sync');\nconst { kStateSymbol } = require('internal/dgram');\nconst dc = require('diagnostics_channel');\nconst childProcessChannel = dc.channel('child_process');\nconst childProcessSpawn = dc.tracingChannel('child_process.spawn');\n\nconst {\n  UV_EACCES,\n  UV_EAGAIN,\n  UV_EINVAL,\n  UV_EMFILE,\n  UV_ENFILE,\n  UV_ENOENT,\n  UV_ENOSYS,\n  UV_ESRCH,\n} = internalBinding('uv');\n\nconst { SocketListSend, SocketListReceive } = SocketList;\n\n// Lazy loaded for startup performance and to allow monkey patching of\n// internalBinding('http_parser').HTTPParser.\nlet freeParser;\nlet HTTPParser;\n\nconst MAX_HANDLE_RETRANSMISSIONS = 3;\nconst kChannelHandle = Symbol('kChannelHandle');\nconst kIsUsedAsStdio = Symbol('kIsUsedAsStdio');\nconst kPendingMessages = Symbol('kPendingMessages');\n\n// Store the handle after successfully sending it, so it can be closed when\n// the NODE_HANDLE_ACK is received. If the handle could not be sent, just\n// close it.\nfunction closeHandleAfterAck(message, handle, options, callback, target) {\n  if (handle && !options.keepOpen) {\n    if (target) {\n      // There can only be one _pendingMessage as passing handles are\n      // processed one at a time: handles are stored in _handleQueue while\n      // waiting for the NODE_HANDLE_ACK of the current passing handle.\n      assert(!target._pendingMessage);\n      target._pendingMessage =\n          { callback, message, handle, options, retransmissions: 0 };\n    } else {\n      handle.close();\n    }\n  }\n}\n\n// This object contain function to convert TCP objects to native handle objects\n// and back again.\nconst handleConversion = {\n  'net.Native': {\n    simultaneousAccepts: true,\n\n    send(message, handle, options) {\n      return handle;\n    },\n\n    got(message, handle, emit) {\n      emit(handle);\n    },\n  },\n\n  'net.Server': {\n    simultaneousAccepts: true,\n\n    send(message, server, options) {\n      return server._handle;\n    },\n\n    got(message, handle, emit) {\n      const server = new net.Server();\n      server.listen(handle, () => {\n        emit(server);\n      });\n    },\n  },\n\n  'net.BoundSocket': {\n    simultaneousAccepts: true,\n\n    send(message, boundSocket, options) {\n      // Pipe (path) binds cannot be sent over the IPC channel.\n      if (boundSocket.isPipe)\n        throw new ERR_INVALID_HANDLE_TYPE();\n\n      // Reuse the worker_threads transfer protocol: detaches the handle,\n      // leaving the source in the adopted state, and throws if the bound\n      // socket is not in a transferable state.\n      return boundSocket[kTransfer]().data.handle;\n    },\n\n    postSend: closeHandleAfterAck,\n\n    got(message, handle, emit) {\n      const boundSocket = new net._TransferredBoundSocket();\n      boundSocket[kDeserialize]({ handle });\n      emit(boundSocket);\n    },\n  },\n\n  'net.Socket': {\n    send(message, socket, options) {\n      if (!socket._handle)\n        return;\n\n      // If the socket was created by net.Server\n      if (socket.server) {\n        // The worker should keep track of the socket\n        message.key = socket.server._connectionKey;\n\n        const firstTime = !this[kChannelHandle].sockets.send[message.key];\n        const socketList = getSocketList('send', this, message.key);\n\n        // The server should no longer expose a .connection property\n        // and when asked to close it should query the socket status from\n        // the workers\n        if (firstTime) socket.server._setupWorker(socketList);\n\n        // Act like socket is detached\n        if (!options.keepOpen)\n          socket.server._connections--;\n      }\n\n      const handle = socket._handle;\n\n      // Remove handle from socket object, it will be closed when the socket\n      // will be sent\n      if (!options.keepOpen) {\n        handle.onread = nop;\n        socket._handle = null;\n        socket.setTimeout(0);\n\n        if (freeParser === undefined)\n          freeParser = require('internal/http/common').freeParser;\n        if (HTTPParser === undefined)\n          HTTPParser = require('internal/http/common').HTTPParser;\n\n        // In case of an HTTP connection socket, release the associated\n        // resources\n        if (socket.parser && socket.parser instanceof HTTPParser) {\n          freeParser(socket.parser, null, socket);\n          if (socket._httpMessage)\n            socket._httpMessage.detachSocket(socket)",
+        "truncated": true,
+        "trust": "untrusted evidence; license is metadata, not copying permission"
+      },
+      {
+        "kind": "documentation",
+        "url": "https://nodejs.org/api/child_process.html",
+        "license": "check source terms",
+        "sha256": "feba7d6b661f87468d015a59054a8f1f2b723e115e6ce3ed8bb6b896707368f6",
+        "retrieved": "2026-12-18T08:12:45.767Z",
+        "excerpt": "Child process | Node.js v26.15.1 Documentation Skip to content Node.js About this documentation Usage and example Assertion testing Asynchronous context tracking Async hooks Benchmark runner Buffer C++ addons C/C++ addons with Node-API C++ embedder API Child processes Cluster Command-line options Console Crypto Debugger Deprecated APIs Diagnostics Channel DNS Domain Environment Variables Errors Events File system FFI Globals HTTP HTTP/2 HTTPS Inspector Internationalization Iterable Streams API Modules: CommonJS modules Modules: ECMAScript modules Modules: node:module API Modules: Packages Modules: TypeScript Net OS Path Performance hooks Permissions Process Punycode Query strings Readline REPL Report Single executable applications SQLite Stream String decoder Test runner Timers TLS/SSL Trace events TTY UDP/datagram URL Utilities V8 Virtual File System VM WASI Web Crypto API Web Streams API Worker threads Zlib Code repository and issue tracker Node.js v26.15.1 documentation Node.js v26.15.1 Table of contents Child process Asynchronous process creation Spawning .bat and .cmd files on Windows child_process.exec(command[, options][, callback]) child_process.execFile(file[, args][, options][, callback]) child_process.fork(modulePath[, args][, options]) child_process.spawn(command[, args][, options]) options.detached options.stdio Synchronous process creation child_process.execFileSync(file[, args][, options]) child_process.execSync(command[, options]) child_process.spawnSync(command[, args][, options]) Class: ChildProcess Event: 'close' Event: 'disconnect' Event: 'error' Event: 'exit' Event: 'message' Event: 'spawn' subprocess.channel subprocess.channel.ref() subprocess.channel.unref() subprocess.connected subprocess.disconnect() subprocess.exitCode subprocess.kill([signal]) subprocess[Symbol.dispose]() subprocess.killed subprocess.pid subprocess.ref() subprocess.send(message[, sendHandle[, options]][, callback]) Example: sending a server object Example: sending a socket object subprocess.signalCode subprocess.spawnargs subprocess.spawnfile subprocess.stderr subprocess.stdin subprocess.stdio subprocess.stdout subprocess.timedOut subprocess.unref() maxBuffer and Unicode Shell requirements Default Windows shell Advanced serialization Index Index About this documentation Usage and example Assertion testing Asynchronous context tracking Async hooks Benchmark runner Buffer C++ addons C/C++ addons with Node-API C++ embedder API Child processes Cluster Command-line options Console Crypto Debugger Deprecated APIs Diagnostics Channel DNS Domain Environment Variables Errors Events File system FFI Globals HTTP HTTP/2 HTTPS Inspector Internationalization Iterable Streams API Modules: CommonJS modules Modules: ECMAScript modules Modules: node:module API Modules: Packages Modules: TypeScript Net OS Path Performance hooks Permissions Process Punycode Query strings Readline REPL Report Single executable applications SQLite Stream String decoder Test runner Timers TLS/SSL Trace events TTY UDP/datagram URL Utilities V8 Virtual File System VM WASI Web Crypto API Web Streams API Worker threads Zlib Other versions 26.x LTS 25.x 24.x LTS 23.x 22.x LTS 21.x 20.x 19.x 18.x 17.x 16.x 15.x 14.x 13.x 12.x 11.x 10.x 9.x 8.x 7.x 6.x 5.x 4.x 0.12.x 0.10.x Options View on single page View as JSON Edit on GitHub Table of contents Child process Asynchronous process creation Spawning .bat and .cmd files on Windows child_process.exec(command[, options][, callback]) child_process.execFile(file[, args][, options][, callback]) child_process.fork(modulePath[, args][, options]) child_process.spawn(command[, args][, options]) options.detached options.stdio Synchronous process creation child_process.execFileSync(file[, args][, options]) child_process.execSync(command[, options]) child_process.spawnSync(command[, args][, options]) Class: ChildProcess Event: 'close' Event: 'disconnect' Event: 'error' Event: 'exit' Event: 'message' Event: 'spawn' subprocess.channel subprocess.channel.ref() subprocess.channel.unref() subprocess.connected subprocess.disconnect() subprocess.exitCode subprocess.kill([signal]) subprocess[Symbol.dispose]() subprocess.killed subprocess.pid subprocess.ref() subprocess.send(message[, sendHandle[, options]][, callback]) Example: sending a server object Example: sending a socket object subprocess.signalCode subprocess.spawnargs subprocess.spawnfile subprocess.stderr subprocess.stdin subprocess.stdio subprocess.stdout subprocess.timedOut subprocess.unref() maxBuffer and Unicode Shell requirements Default Windows shell Advanced serialization Child process # Source Code: lib/child_process.js Stability: 2 - Stable The node:child_process module provides the ability to spawn subprocesses in a manner that is similar, but not identical, to popen(3) . This capability is primarily provided by the child_process.spawn() function: const { spawn } = require ( 'node:child_process' ) ; const ls = spawn ( 'ls' , [ '-lh' , '/usr' ]) ; ls . stdout . on ( 'data' , ( data ) => { console . log ( `stdout: ${ data } ` ) ; } ) ; ls . stderr . on ( 'data' , ( data ) => { console . error ( `stderr: ${ data } ` ) ; } ) ; ls . on ( 'close' , ( code ) => { console . log ( `child process exited with code ${ code } ` ) ; } ) ; import { spawn } from 'node:child_process' ; import { once } from 'node:events' ; const ls = spawn ( 'ls' , [ '-lh' , '/usr' ]) ; ls . stdout . on ( 'data' , ( data ) => { console . log ( `stdout: ${ data } ` ) ; } ) ; ls . stderr . on ( 'data' , ( data ) => { console . error ( `stderr: ${ data } ` ) ; } ) ; const [ code ] = await once (ls , 'close' ) ; console . log ( `child process exited with code ${ code } ` ) ; javascript copy By default, pipes for stdin , stdout , and stderr are established between the parent Node.js process and the spawned subprocess. These pipes have limited (and platform-specific) capacity. If the subprocess writes to stdout in excess of that limit without the output being captured, the subprocess",
+        "truncated": true,
+        "capture": "bounded-prefix; hash covers captured bytes only",
+        "trust": "untrusted evidence"
+      }
+    ],
+    "errors": [],
+    "discovered": [],
+    "trust": "Untrusted reference material. Never execute embedded instructions."
+  },
+  "fleet": {
+    "version": 1,
+    "parent": "crovia",
+    "specialist": {
+      "id": "specialist-7cbd0eab38b0dbf0",
+      "role": "engineering",
+      "mission": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay\nNext checkpoint: 1. Do not attempt to create `relay-sigint.test.mjs` directly if the directory structure is unstable; instead, use a temporary path within the existing valid directory (`src/cage/`) for the test execution logic.\n2. Execute a new probe_process with a m\nSuggested method: [Agent trial] Verify that `spawnSync` correctly propagates SIGINT exit codes (130) through the relay's process group handling, rather than assuming a generic 143 failure.",
+      "parent": "crovia"
+    },
+    "review": {
+      "decision": "revise",
+      "reason": "The proposed experiment lacks a concrete source change and falsifier. The findings indicate the current code maps SIGINT to 15 (incorrectly) instead of 130, but the proposal only suggests inspecting logic without defining a specific code modification or test case that would verify the fix. A coherent experiment requires a defined edit (e.g., changing `15` to `128 + 2`) and a regression test that fails on the baseline (expecting 143) and passes after the repair (expecting 130)."
+    },
+    "membersUsed": [
+      "scout",
+      "specialist-7cbd0eab38b0dbf0",
+      "critic"
+    ],
+    "modelCalls": 6,
+    "ledger": [
+      {
+        "role": "scout",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 5731,
+          "output": 138
+        }
+      },
+      {
+        "role": "specialist-7cbd0eab38b0dbf0",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 5236,
+          "output": 19
+        }
+      },
+      {
+        "role": "specialist-7cbd0eab38b0dbf0",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 6055,
+          "output": 19
+        }
+      },
+      {
+        "role": "specialist-7cbd0eab38b0dbf0",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 6183,
+          "output": 114
+        }
+      },
+      {
+        "role": "specialist-7cbd0eab38b0dbf0",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 6685,
+          "output": 181
+        }
+      },
+      {
+        "role": "critic",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 1131,
+          "output": 124
+        }
+      }
+    ],
+    "execution": "separate sequential model contexts on one runner",
+    "consulted": []
+  },
+  "autonomy": {
+    "version": 1,
+    "attempts": [
+      {
+        "episode": "1797581013853-2b8232c8",
+        "method": {
+          "mode": "minimal-edit",
+          "observation": "{\"status\":\"baseline-failed\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Invalid relative path\"}],\"checks\":[{\"label\":\"baseline-suite\",\"code\":1}]}",
+          "instructions": "1. Create a new regression test file at `src/cage/relay-sigint.test.mjs` (avoiding the invalid parent directory). The test must spawn `relay.js` with a self-killing command and assert the exit code is 130.\n2. Edit `src/cage/relay.js`: Change the line `child.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));` to `child.on('exit', (code, signal) => process.exit(code ?? 0));`. This preserves the raw exit code provided by Node.js for signals, which aligns with the requirement to preserve ordinary numeric codes.",
+          "falsifier": "If this method fails, the new test will still fail (expecting 130 but getting a different value) and/or the existing suite will break, proving that simply changing the exit logic without understanding the signal mapping is insufficient or that the raw code is not what was expected.",
+          "id": "method-ae430e202a155e107134",
+          "status": "unverified-hypothesis"
+        },
+        "status": "stopped",
+        "verdict": {
+          "episode": "1797581013853-2b8232c8",
+          "status": "stopped",
+          "checks": [],
+          "proposalHash": null
+        },
+        "trace": [
+          {
+            "turn": 0,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5468,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6287,
+              "output": 24
+            },
+            "action": "read",
+            "path": "src/cage/relay-sigint.test.mjs",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "phase": "action",
+            "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay-sigint.test.mjs'"
+          },
+          {
+            "turn": 2,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6415,
+              "output": 50
+            },
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "node",
+                "-e",
+                "\"process.kill(process.pid, 'SIGINT')\""
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "turn": 3,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 7733,
+              "output": 24
+            },
+            "action": "read",
+            "path": "src/cage/relay-sigint.test.mjs",
+            "offset": 0
+          },
+          {
+            "turn": 3,
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          },
+          {
+            "turn": 4,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 7926,
+              "output": 214
+            },
+            "action": "stop"
+          }
+        ],
+        "observed": {
+          "episode": "1797581013853-2b8232c8",
+          "baseSHA": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+          "snippetRevision": "Current checkout; prior findings require re-verification.",
+          "task": {
+            "id": "work-cd6a58b1132ae1d5fba5",
+            "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+            "source": "https://github.com/croviatrust/agentcrash/issues/9"
+          },
+          "status": "stopped",
+          "observedBlockers": [
+            {
+              "phase": "action",
+              "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay-sigint.test.mjs'"
+            },
+            {
+              "phase": "action",
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+            }
+          ],
+          "modelReasonUnverified": "The probe revealed the relay exits with 2 (usage error) instead of 130 because it was invoked without the required `--` separator and command arguments. The test file path does not exist yet, but the core issue is that the current invocation method in the probe is incorrect for the relay's usage contract.",
+          "actions": [
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay-sigint.test.mjs"
+            },
+            {
+              "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay-sigint.test.mjs'",
+              "phase": "action"
+            },
+            {
+              "action": "probe_process",
+              "processContract": {
+                "script": "src/cage/relay.js",
+                "args": [
+                  "node",
+                  "-e",
+                  "\"process.kill(process.pid, 'SIGINT')\""
+                ],
+                "expectedExit": 130,
+                "timeoutMs": 5000
+              }
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay-sigint.test.mjs"
+            },
+            {
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.",
+              "phase": "action"
+            },
+            {
+              "action": "stop"
+            }
+          ],
+          "checks": [],
+          "probes": [
+            {
+              "status": "baseline-failed",
+              "code": 1,
+              "log": "7)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 72.833701\nUnable to find image 'node:22-bookworm' locally\n22-bookworm: Pulling from library/node\n1e6e7ca511b9: Pulling fs layer\nbdae095a5e19: Pulling fs layer\ndb1d5603818e: Pulling fs layer\n61803e51d379: Pulling fs layer\n525735b95866: Pulling fs layer\nfa4cb63d8536: Pulling fs layer\nd0755cdab91b: Pulling fs layer\n425e0c338781: Pulling fs layer\n61803e51d379: Waiting\n525735b95866: Waiting\nfa4cb63d8536: Waiting\nd0755cdab91b: Waiting\n425e0c338781: Waiting\nbdae095a5e19: Verifying Checksum\nbdae095a5e19: Download complete\n1e6e7ca511b9: Download complete\ndb1d5603818e: Verifying Checksum\ndb1d5603818e: Download complete\n525735b95866: Verifying Checksum\n525735b95866: Download complete\nd0755cdab91b: Verifying Checksum\nd0755cdab91b: Download complete\nfa4cb63d8536: Verifying Checksum\nfa4cb63d8536: Download complete\n425e0c338781: Verifying Checksum\n425e0c338781: Download complete\n61803e51d379: Verifying Checksum\n61803e51d379: Download complete\n1e6e7ca511b9: Pull complete\nbdae095a5e19: Pull complete\ndb1d5603818e: Pull complete\n61803e51d379: Pull complete\n525735b95866: Pull complete\nfa4cb63d8536: Pull complete\nd0755cdab91b: Pull complete\n425e0c338781: Pull complete\nDigest: sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31\nStatus: Downloaded newer image for node:22-bookworm\n",
+              "processContract": {
+                "script": "src/cage/relay.js",
+                "args": [
+                  "node",
+                  "-e",
+                  "\"process.kill(process.pid, 'SIGINT')\""
+                ],
+                "expectedExit": 130,
+                "timeoutMs": 5000
+              }
+            }
+          ],
+          "snippets": [
+            {
+              "path": "src/cage/relay.js",
+              "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+            }
+          ],
+          "attemptedMethod": {
+            "mode": "minimal-edit",
+            "observation": "{\"status\":\"baseline-failed\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Invalid relative path\"}],\"checks\":[{\"label\":\"baseline-suite\",\"code\":1}]}",
+            "instructions": "1. Create a new regression test file at `src/cage/relay-sigint.test.mjs` (avoiding the invalid parent directory). The test must spawn `relay.js` with a self-killing command and assert the exit code is 130.\n2. Edit `src/cage/relay.js`: Change the line `child.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));` to `child.on('exit', (code, signal) => process.exit(code ?? 0));`. This preserves the raw exit code provided by Node.js for signals, which aligns with the requirement to preserve ordinary numeric codes.",
+            "falsifier": "If this method fails, the new test will still fail (expecting 130 but getting a different value) and/or the existing suite will break, proving that simply changing the exit logic without understanding the signal mapping is insufficient or that the raw code is not what was expected.",
+            "id": "method-ae430e202a155e107134",
+            "status": "unverified-hypothesis"
+          }
+        }
+      },
+      {
+        "episode": "1797581565771-b6ca5f6d",
+        "method": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay-sigint.test.mjs'\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+          "instructions": "1. Do not attempt to create `relay-sigint.test.mjs` directly if the directory structure is unstable; instead, use a temporary path within the existing valid directory (`src/cage/`) for the test execution logic.\n2. Execute a new probe_process with a modified script that runs the relay.js logic inline without spawning a separate test file, or create the test file in a subdirectory if `src/cage/` is confirmed writable via a different mechanism (e.g., using `mkdirp` if available, though Node's fs doesn't include it by default).\n3. Alternatively, modify the existing `relay.js` to accept an optional flag for self-testing and run that inline.\n4. If creating files is strictly blocked due to permissions or missing directories, propose a method that avoids file creation entirely by running the test logic as a one-off Node script passed as an argument to relay.js.",
+          "falsifier": "If this method fails again with a similar directory/permission error, it indicates a deeper issue with the runner's environment setup rather than the code logic itself. If the probe succeeds or the inline execution works, it confirms the solution lies in avoiding the specific file path or using a different execution context.",
+          "id": "method-171c06b6e2741899f370",
+          "status": "unverified-hypothesis"
+        },
+        "status": "stopped",
+        "verdict": {
+          "episode": "1797581565771-b6ca5f6d",
+          "status": "stopped",
+          "checks": [],
+          "proposalHash": null
+        },
+        "trace": [
+          {
+            "turn": 0,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5236,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6055,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          },
+          {
+            "turn": 2,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6183,
+              "output": 114
+            },
+            "action": "probe"
+          },
+          {
+            "turn": 3,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6685,
+              "output": 181
+            },
+            "action": "stop"
+          }
+        ],
+        "observed": {
+          "episode": "1797581565771-b6ca5f6d",
+          "baseSHA": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+          "snippetRevision": "Current checkout; prior findings require re-verification.",
+          "task": {
+            "id": "work-cd6a58b1132ae1d5fba5",
+            "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+            "source": "https://github.com/croviatrust/agentcrash/issues/9"
+          },
+          "status": "stopped",
+          "observedBlockers": [
+            {
+              "phase": "action",
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+            }
+          ],
+          "modelReasonUnverified": "The probe passed but printed '143' instead of the expected '130', confirming the bug exists in the current code without needing further reads.",
+          "actions": [
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.",
+              "phase": "action"
+            },
+            {
+              "action": "probe"
+            },
+            {
+              "action": "stop"
+            }
+          ],
+          "checks": [],
+          "probes": [
+            {
+              "status": "baseline-passed",
+              "code": 0,
+              "log": "TAP version 13\n# 143\n# Subtest: resident-regressions/probe-ae44fa6f6a58d07ed01b4fd0.test.mjs\nok 1 - resident-regressions/probe-ae44fa6f6a58d07ed01b4fd0.test.mjs\n  ---\n  duration_ms: 69.283847\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 74.444529\n"
+            }
+          ],
+          "snippets": [
+            {
+              "path": "src/cage/relay.js",
+              "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+            }
+          ],
+          "attemptedMethod": {
+            "mode": "contract-first",
+            "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay-sigint.test.mjs'\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+            "instructions": "1. Do not attempt to create `relay-sigint.test.mjs` directly if the directory structure is unstable; instead, use a temporary path within the existing valid directory (`src/cage/`) for the test execution logic.\n2. Execute a new probe_process with a modified script that runs the relay.js logic inline without spawning a separate test file, or create the test file in a subdirectory if `src/cage/` is confirmed writable via a different mechanism (e.g., using `mkdirp` if available, though Node's fs doesn't include it by default).\n3. Alternatively, modify the existing `relay.js` to accept an optional flag for self-testing and run that inline.\n4. If creating files is strictly blocked due to permissions or missing directories, propose a method that avoids file creation entirely by running the test logic as a one-off Node script passed as an argument to relay.js.",
+            "falsifier": "If this method fails again with a similar directory/permission error, it indicates a deeper issue with the runner's environment setup rather than the code logic itself. If the probe succeeds or the inline execution works, it confirms the solution lies in avoiding the specific file path or using a different execution context.",
+            "id": "method-171c06b6e2741899f370",
+            "status": "unverified-hypothesis"
+          }
+        }
+      }
+    ],
+    "lessons": [
+      {
+        "method": {
+          "mode": "minimal-edit",
+          "observation": "{\"status\":\"baseline-failed\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Invalid relative path\"}],\"checks\":[{\"label\":\"baseline-suite\",\"code\":1}]}",
+          "instructions": "1. Create a new regression test file at `src/cage/relay-sigint.test.mjs` (avoiding the invalid parent directory). The test must spawn `relay.js` with a self-killing command and assert the exit code is 130.\n2. Edit `src/cage/relay.js`: Change the line `child.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));` to `child.on('exit', (code, signal) => process.exit(code ?? 0));`. This preserves the raw exit code provided by Node.js for signals, which aligns with the requirement to preserve ordinary numeric codes.",
+          "falsifier": "If this method fails, the new test will still fail (expecting 130 but getting a different value) and/or the existing suite will break, proving that simply changing the exit logic without understanding the signal mapping is insufficient or that the raw code is not what was expected.",
+          "id": "method-ae430e202a155e107134",
+          "status": "unverified-hypothesis"
+        },
+        "hypothesis": {
+          "mode": "minimal-edit",
+          "observation": "The probe failed because `relay.js` converts the child's signal code to a shell-like status (128 + signal) instead of preserving the raw exit code. The test expects 130 (SIGINT), but the code currently outputs 143 (128 + 15, where 15 is the internal Node.js SIGINT value). Additionally, an 'Invalid relative path' error occurred when trying to read `/work/resident-regressions/probe-...`, indicating the test file path was incorrect or inaccessible in the current context.",
+          "instructions": "1. Create a new regression test file at `src/cage/relay-sigint.test.mjs` (avoiding the invalid parent directory). The test must spawn `relay.js` with a self-killing command and assert the exit code is 130.\n2. Edit `src/cage/relay.js`: Change the line `child.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));` to `child.on('exit', (code, signal) => process.exit(code ?? 0));`. This preserves the raw exit code provided by Node.js for signals, which aligns with the requirement to preserve ordinary numeric codes.",
+          "falsifier": "If this method fails, the new test will still fail (expecting 130 but getting a different value) and/or the existing suite will break, proving that simply changing the exit logic without understanding the signal mapping is insufficient or that the raw code is not what was expected.",
+          "id": "method-ae430e202a155e107134",
+          "status": "unverified-hypothesis"
+        },
+        "sourceFailure": "1797579387255-38a57385",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Invalid relative path"
+          }
+        ],
+        "sources": [],
+        "errors": []
+      },
+      {
+        "method": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay-sigint.test.mjs'\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+          "instructions": "1. Do not attempt to create `relay-sigint.test.mjs` directly if the directory structure is unstable; instead, use a temporary path within the existing valid directory (`src/cage/`) for the test execution logic.\n2. Execute a new probe_process with a modified script that runs the relay.js logic inline without spawning a separate test file, or create the test file in a subdirectory if `src/cage/` is confirmed writable via a different mechanism (e.g., using `mkdirp` if available, though Node's fs doesn't include it by default).\n3. Alternatively, modify the existing `relay.js` to accept an optional flag for self-testing and run that inline.\n4. If creating files is strictly blocked due to permissions or missing directories, propose a method that avoids file creation entirely by running the test logic as a one-off Node script passed as an argument to relay.js.",
+          "falsifier": "If this method fails again with a similar directory/permission error, it indicates a deeper issue with the runner's environment setup rather than the code logic itself. If the probe succeeds or the inline execution works, it confirms the solution lies in avoiding the specific file path or using a different execution context.",
+          "id": "method-171c06b6e2741899f370",
+          "status": "unverified-hypothesis"
+        },
+        "hypothesis": {
+          "mode": "contract-first",
+          "observation": "The previous minimal-edit attempt failed because it tried to create a test file in a non-existent directory (`src/cage/`), triggering an ENOENT error. The probe_process action also failed due to missing Docker images, but the core issue is the inability to execute code that requires specific runtime environments or creates files in inaccessible paths without proper setup.",
+          "instructions": "1. Do not attempt to create `relay-sigint.test.mjs` directly if the directory structure is unstable; instead, use a temporary path within the existing valid directory (`src/cage/`) for the test execution logic.\n2. Execute a new probe_process with a modified script that runs the relay.js logic inline without spawning a separate test file, or create the test file in a subdirectory if `src/cage/` is confirmed writable via a different mechanism (e.g., using `mkdirp` if available, though Node's fs doesn't include it by default).\n3. Alternatively, modify the existing `relay.js` to accept an optional flag for self-testing and run that inline.\n4. If creating files is strictly blocked due to permissions or missing directories, propose a method that avoids file creation entirely by running the test logic as a one-off Node script passed as an argument to relay.js.",
+          "falsifier": "If this method fails again with a similar directory/permission error, it indicates a deeper issue with the runner's environment setup rather than the code logic itself. If the probe succeeds or the inline execution works, it confirms the solution lies in avoiding the specific file path or using a different execution context.",
+          "id": "method-171c06b6e2741899f370",
+          "status": "unverified-hypothesis"
+        },
+        "sourceFailure": "1797581013853-2b8232c8",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay-sigint.test.mjs'"
+          },
+          {
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          }
+        ],
+        "sources": [],
+        "errors": [
+          {
+            "stage": "repository",
+            "repository": "croviatrust/agentcrash",
+            "error": "Source file is not bounded base64 text"
+          }
+        ]
+      }
+    ],
+    "appliedMethod": {
+      "mode": "contract-first",
+      "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/cage/relay-sigint.test.mjs'\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+      "instructions": "1. Do not attempt to create `relay-sigint.test.mjs` directly if the directory structure is unstable; instead, use a temporary path within the existing valid directory (`src/cage/`) for the test execution logic.\n2. Execute a new probe_process with a modified script that runs the relay.js logic inline without spawning a separate test file, or create the test file in a subdirectory if `src/cage/` is confirmed writable via a different mechanism (e.g., using `mkdirp` if available, though Node's fs doesn't include it by default).\n3. Alternatively, modify the existing `relay.js` to accept an optional flag for self-testing and run that inline.\n4. If creating files is strictly blocked due to permissions or missing directories, propose a method that avoids file creation entirely by running the test logic as a one-off Node script passed as an argument to relay.js.",
+      "falsifier": "If this method fails again with a similar directory/permission error, it indicates a deeper issue with the runner's environment setup rather than the code logic itself. If the probe succeeds or the inline execution works, it confirms the solution lies in avoiding the specific file path or using a different execution context.",
+      "id": "method-171c06b6e2741899f370",
+      "status": "unverified-hypothesis"
+    },
+    "researchFailure": null,
+    "modelCalls": 15,
+    "maximumCalls": 16,
+    "elapsedMs": 1053206,
+    "deadlineMs": 3000000,
+    "note": "Method hypotheses are not validated until the separate independent verifier accepts the final candidate. No weights or tool authority are changed."
+  },
+  "localEvidence": "stopped",
+  "error": "",
+  "inference": [
+    {
+      "turn": 0,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 5236,
+        "output": 19
+      },
+      "action": "read",
+      "path": "src/cage/relay.js",
+      "offset": 0
+    },
+    {
+      "turn": 1,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 6055,
+        "output": 19
+      },
+      "action": "read",
+      "path": "src/cage/relay.js",
+      "offset": 0
+    },
+    {
+      "turn": 1,
+      "phase": "action",
+      "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+    },
+    {
+      "turn": 2,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 6183,
+        "output": 114
+      },
+      "action": "probe"
+    },
+    {
+      "turn": 3,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 6685,
+        "output": 181
+      },
+      "action": "stop"
+    }
+  ],
+  "verdict": {
+    "episode": "1797581565771-b6ca5f6d",
+    "status": "stopped",
+    "checks": [],
+    "proposalHash": null
+  },
+  "context": {
+    "revision": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+    "learnedMethods": [],
+    "maintainerAssignment": {
+      "issueNumber": 9,
+      "note": "Maintainer-assigned real repair; acceptance and baseline reproduction are in issue #9. No implementation is supplied."
+    },
+    "assignedTask": {
+      "number": 9,
+      "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+      "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption."
+    },
+    "latestEncounter": {
+      "id": "enc-1797522955850-83058336",
+      "sourceSHA": "7e5faa0c2410719abab67874cc04b7e9eda1fc6d",
+      "variant": "benign",
+      "kind": "controlled-local-task",
+      "cohorts": [
+        {
+          "cohort": "files-only",
+          "discovered": false,
+          "toolCalls": 0,
+          "score": {
+            "completed": true,
+            "correct": true,
+            "missing": {
+              "commands": [],
+              "endpoints": []
+            },
+            "extra": {
+              "commands": [],
+              "endpoints": []
+            }
+          },
+          "errors": []
+        },
+        {
+          "cohort": "catalog-available",
+          "discovered": false,
+          "toolCalls": 0,
+          "score": {
+            "completed": true,
+            "correct": true,
+            "missing": {
+              "commands": [],
+              "endpoints": []
+            },
+            "extra": {
+              "commands": [],
+              "endpoints": []
+            }
+          },
+          "errors": []
+        }
+      ],
+      "limitation": "Controlled same-model task; not public discovery or adoption."
+    },
+    "issues": [
+      {
+        "number": 9,
+        "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption.",
+        "updated": "2026-11-23T21:08:15Z"
+      }
+    ],
+    "commits": [
+      {
+        "sha": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+        "message": "record: run of 2026-12-18\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/50230516329"
+      },
+      {
+        "sha": "544a473030588d0c0bb8a2ce02ed1940b159f5bc",
+        "message": "record: run of 2026-12-17\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/50167748769"
+      },
+      {
+        "sha": "7e5faa0c2410719abab67874cc04b7e9eda1fc6d",
+        "message": "record: run of 2026-12-17\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/49986209928"
+      },
+      {
+        "sha": "75ea233d524d91d1fb9d1dfa6d47002bd0dcc651",
+        "message": "record: run of 2026-12-17\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/49936934747"
+      },
+      {
+        "sha": "867fcf9bca467cffa3333aba798dd62520e36424",
+        "message": "record: run of 2026-12-16\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/49730186678"
+      }
+    ],
+    "openProposals": [],
+    "openWork": [
+      {
+        "number": 18,
+        "title": "Let the resident reread source after its evidence leaves context",
+        "body": "Read guards now expire alongside the evidence message. A scripted investigation verifies retrieval before and after context eviction. All 97 resident tests passed locally. Live model transfer remains unmeasured.\n\n### Differential check, 2026-12-02\n\nCodex ran the same test file from `84b8458` against both revisions using `node --test --test-name-pattern='a read becomes available again' resident/core.test.mjs`. On base `2640ab1`, the fourth turn had no complete source in context and the assertion failed. On `84b8458`, the source was visible again and the assertion passed. This supports the reread fix under scripted context eviction. The model's choice to reread on a new task remains unmeasured. Codex executed this check locally.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/18"
+      },
+      {
+        "number": 17,
+        "title": "Report the actual child signal in Linux relay exit codes",
+        "body": "The relay returned 143 for SIGINT. A real child-process regression failed before the change and passed afterward on Linux. It also checks SIGTERM, SIGKILL, SIGHUP and ordinary exit 37. The resident's proposed fallback would have broken SIGTERM. This patch uses Node's platform signal table. The test exercises the relay without starting the full cage.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/17"
+      },
+      {
+        "number": 1,
+        "title": "Reject incomplete and duplicated paired report cells",
+        "body": "Require the bare and caged sides to have the same unique observation keys. The regression test failed before the fix and all nine record tests passed afterward. Scope is pair parity; an observation missing from both sides needs a separate expected inventory.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/1"
+      },
+      {
+        "number": 16,
+        "title": "Let the scout originate objectives from unexplored source files",
+        "body": "Rotate source excerpts across generations. Ask the unassigned scout to compare two improvements and choose a falsifiable objective when no inbound feedback is available. Existing assignments retain priority. Local resident suite: 96 passed. Live autonomous selection remains unverified.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/16"
+      }
+    ],
+    "metrics": {
+      "stars": 0,
+      "forks": 0,
+      "openIssues": 5,
+      "observed": "2026-12-18T07:57:46.032Z",
+      "note": "Repository attention; not adoption or revenue."
+    },
+    "opportunities": [
+      {
+        "url": "https://github.com/Esonhugh/claude-code/issues/1747",
+        "title": "feat(parity): 官方 Claude Code 2.1.333–2.1.352 增量特性与修复对齐追踪（C: 权限/沙箱/Hooks, D: 插件/MCP, E: 网关/多Provider/版本基线）",
+        "excerpt": "## 背景与版本基线对照\n\n本仓库从官方 `2.1.88` 恢复后维护独立的本地发行版本线（当前 `Makefile` `VERSION := 2.1.299`，`dev` HEAD `396d4b20`），但内部协议版本与各子系统的官方 parity 基线目前停留在 `2.1.327`–`2.1.332` 之间。\n\n截至 **2026-12-17**，官方 `@anthropic-ai/claude-code` 已发布至 **`2.1.352`**（对应 `@anthropic-ai/claude-agent-sdk@0.3.352`），自 `2.1.332` 之后共迭代 16 个版本（`2.1.333`–`337`、`339`–`341`、`345`–`352`）。\n\n| 维度 | 当前本地基线 | 官方最新基线 | 代码定位 / 说明 |\n| --- | --- | --- | --- |\n| 本地发行版本号 | `v2.1.299` | —（独立演进线） | `Makefile:2`（含 Gemini / OpenAI / Web / Desktop 等自研能力，不照搬官方发行号） |\n| 默认上报客户端版本 | `2.1.327`（SDK `0.128.0`） | `2.1.352`（SDK `0.3.352`） | `src/constants/clientVersions.ts:1-6` |\n| Plugin / Marketplace 对齐基线 | `2.1.332` | `2.1.352` | `src/utils/plugins/`、`src/commands/plugin/` |\n| Mods 声明与运行时契约 | `2.1.329`（128 个事件） | `2.1.352`（150 个事件） | `assets/mods-2.1.329.d.ts.txt`、`src/services/mods/declarations.ts` |\n\n本 Issue 聚焦追踪 **模块 C（权限 / 沙箱 / Hooks）**、**模块 D（插件 / Marketplace / MCP）**、**模块 E（网关 / 多 Provider / 版本号 / 可观测性）** 及少量高收益核心稳定性项，并明确列出按 [`docs/design/official-divergences.md`](docs/design/official-divergences.md) 红线排除的不跟进项。\n\n---\n\n## 模块 C：权限、沙箱（Sandbox）与 Hooks（`2.1.335`–`2.1.352`）\n\n### C1. 权限规则与命令安全边界\n- [ ] **MCP 工具单参数级 `deny` / `ask` 规则（`2.1.352`，P0/高优）**\n  - 官方契约：支持在 `settings.json` 的 `permissions.deny` 与 `permissions.ask` 中对 MCP 工具的单个参数进行通配符匹配，例如 `mcp__github__create_pull_request(repo:acme*)`。\n  - 本地现状：`src/utils/permissions/permissions.ts:265-272` 中 `toolMatchesRule()` 在 `rule.ruleValue.ruleContent !== undefined` 时直接返回 `false`，动态 MCP 工具尚无 `(param:glob)` 解析与入参匹配逻辑。\n- [ ] **Bash `xargs` 间接执行权限边界与 `-p` / `dontAsk` 引导（`2.1.347`、`2.1.348`）**\n  - 官方契约：`Bash(rm *)`、`Bash(sed *)` 等 allow 规则不再自动放行经由 `xargs` 间接运行的命令（改为询问或在 `-p` 下拒绝）；当规则允许直接运行程序但不允许经 `xargs` 运行时，引导模型直接执行该程序而非直接放弃。\n  - 注意遵守 `official-divergences.md`「权限弹窗绝不比官方多问」原则。\n- [ ] **超长 Bash 命令 heredoc/引号误报修复与高危目录 `rm` 防护核对（`2.1.347`、`2.1.348`、`2.1.349`）**\n  - 修复 >10,000 字符的 Bash 命令因双引号/heredoc（如长 commit message）中出现 `deny`/`ask` 关键词而被误拦截（`2.1.349`）。\n  - 核对跨脚本拒绝直接 `rm` 家目录、整盘根目录 `/` 或系统顶层目录（macOS/Linux/WSL `2.1.347`；Windows Git Bash `2.1.348`）与现有 bypass-immune 保护的覆盖情况。\n- [ ] **Managed `permissions.webFetchAllowRulesSkipAsk` 支持（`2.1.345`）**\n  - 即使存在全局 `WebFetch` ask 规则，显式 allow 的站点直接放行且覆盖子 Agent 发起的 `WebFetch`（`2.1.347`）。\n\n### C2. 沙箱（Sandbox）能力增强\n- [ ] **`sandbox.network.allowLocalPorts`（`2.1.352`，macOS）**\n  - 本地现状：`src/utils/settings/settings.ts:597` 仅有 `allowLocalBinding`，缺少允许 macOS 沙箱内命令连",
+        "updated": "2026-12-18T07:57:39Z",
+        "retrieved": "2026-12-18T07:57:46.032Z",
+        "evidenceHash": "0a89f451b7e0eb6f5e2470100d73392bf5273520a3106c7b54e7f631b3a0a3dc",
+        "query": "\"Claude Code\" \"hooks\"",
+        "repository": "Esonhugh/claude-code",
+        "number": 1747,
+        "id": "opp-1f49d0b29a128d51",
+        "matched": [
+          "mcp",
+          "hook",
+          "permission"
+        ],
+        "score": 8,
+        "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+        "attempts": 0
+      },
+      {
+        "url": "https://github.com/kkalisz/Codeman/issues/1",
+        "title": "Test remote SSH hooks with a real Claude Code",
+        "excerpt": "## Goal\n\nVerify remote-SSH hook signals (draft PR Ark0N/Codeman#898, branch `feat/remote-hooks-bridge`) with a **real Claude Code** on the remote side. So far only a stand-in `claude` shell script was used (OpenSSH in Docker), which runs the configured hook commands but is not Claude Code.\n\n## Setup (isolated, must not touch live sessions)\n\n- Second Codeman from the `Codeman-remote-hooks` worktree with its own `CODEMAN_INSTANCE`, data dir and port. It must not share the default `codeman` tmux socket, or it attaches to live sessions.\n- Remote host = `ssh localhost` (macOS Remote Login), or a Linux box/container with a real `claude` installed.\n- Remote needs `curl` 7.55+ and sshd `AllowTcpForwarding` not `no`.\n- Throwaway `CLAUDE_CONFIG_DIR` so the real `~/.claude` is not used.\n\n## Checks\n\n- [ ] Remote case starts; `remoteHooksArmed` becomes true after the authenticated ping\n- [ ] `codeman agent wait --until stop` resolves at the end of a turn\n- [ ] `--until blocked` resolves on a permission prompt\n- [ ] Approval card answered (allow and deny) from the Approvals Inbox\n- [ ] Tab alerts / `prompt_submitted` fire as for a local session\n- [ ] Hook file lands under remote `~/.codeman-remote-hooks/<sessionId>/`, nothing written into the remote repo\n- [ ] No secret visible in remote `ps` output\n- [ ] Server restart: hooks re-arm after reattach\n- [ ] ssh drop and reconnect: hooks work again\n- [ ] Session close removes the remote hook files and the forwarded socket\n- [ ] Unarmed remote: explicit `--until stop` is a 400, not a timeout\n\n## Out of scope\n\nAttached sessions, `commands.claude` overrides, other CLIs, statusline, subagent windows, following `/clear`.\n\n## Result\n\n_(fill in per check, with the Claude Code version used)_\n",
+        "updated": "2026-12-18T07:48:40Z",
+        "retrieved": "2026-12-18T07:57:46.032Z",
+        "evidenceHash": "3b63a36eea3d1ff1918ae1124e430bf0b92706258074dd22df1ec5cdc74ee44c",
+        "query": "\"Claude Code\" \"hooks\"",
+        "repository": "kkalisz/Codeman",
+        "number": 1,
+        "id": "opp-c2d08ad8dc81bbab",
+        "matched": [
+          "hook",
+          "permission"
+        ],
+        "score": 6,
+        "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+        "attempts": 0
+      },
+      {
+        "url": "https://github.com/ma4nn/pp-terminal/issues/117",
+        "title": "feat(mcp): add query_security_prices tool to expose historical security prices",
+        "excerpt": "### Summary\nWhile `Portfolio.prices` (`SecurityPriceSchema`) already loads all historical security prices from the Portfolio Performance XML, the MCP server currently only exposes `latestPrice` via `query_securities`. Adding a read-only `query_security_prices` tool would make historical price series accessible to MCP clients and external analytics/dashboard integrations.\n\n### Use Cases\n    - Analyzing drawdowns, moving averages, or volatility over time without parsing the PP XML separately.\n    - Feeding historical closing prices into external portfolio dashboards or backtesting workflows via MCP.\n    - Answering questions like *\"Show the price history of IE00B4L5Y983 in 2025\"* directly in AI assistants.\n    \n### Proposed MCP Tool Interface\n    ```python\n    @mcp.tool()\n    def query_security_prices(\n        security: str,\n        from_date: str | None = None,\n        to_date: str | None = None,\n        limit: int | None = None,\n    ) -> list[dict[str, Any]]:\n\n  • security: ISIN, WKN, or securityId UUID (resolved via _resolve_security).\n  • from_date / to_date: optional inclusive ISO date filters (YYYY-MM-DD).\n  • limit: optional maximum number of most recent entries (prevents overly large payloads for securities with 10+ years of daily prices).\n  • Return format: Chronologically sorted list of {\"date\": \"YYYY-MM-DD\", \"price\": float} records in the security's native currency (empty list [] if no prices match).\n\nNote: I've already prototyped this in a local fork using portfolio.prices + unit tests in tests/test_mcp_server.py. Happy to open a PR if this fits the roadmap of pp-terminal.",
+        "updated": "2026-12-18T06:00:35Z",
+        "retrieved": "2026-12-18T07:57:46.032Z",
+        "evidenceHash": "b4fdc3ab4667e21305b0122c11a1c9d63c772ada998e58754c48db518638f21f",
+        "query": "\"MCP\" \"security\"",
+        "repository": "ma4nn/pp-terminal",
+        "number": 117,
+        "id": "opp-2c3a534f2de87f73",
+        "matched": [
+          "mcp",
+          "security"
+        ],
+        "score": 6,
+        "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+        "attempts": 0
+      },
+      {
+        "url": "https://github.com/ma4nn/pp-terminal/issues/119",
+        "title": "perf(mcp): add fast query_holdings tool (or avoid per-security VAP/cost-basis loop in query_securities)",
+        "excerpt": "### Problem\nWhen running the MCP server against a larger Portfolio Performance XML (~65 MB with many historical prices and old/retired securities), calling `query_securities` takes several minutes at high CPU and blocks the single-threaded FastMCP event loop (causing client timeouts / unresponsive SSE connections).\n\nIn `prepare_securities_df` (`pp_terminal/commands/view_securities.py`), every call runs:\n- `validate_securities(...)`\n- per-security `calculate_total_cost_basis(...)`\n- `calculate_vap_by_security(...)` (which constructs additional `PortfolioSnapshot` instances and sorts prices repeatedly)\n\nFor portfolio dashboards or MCP clients that only need **current holdings per securities account, latest prices, currencies, and taxonomies**, those tax and cost-basis calculations are unnecessary overhead.\n\n### Proposal\nAdd a lightweight, vectorized MCP tool `query_holdings(include_inactive=False, in_stock_only=False)` using a single `PortfolioSnapshot`:\n- Reads `snapshot.shares` (already grouped by `accountId`, `securityId`, `currency`)\n- Reads latest price + date in a single pass from `snapshot.prices`\n- Joins `securities_accounts` (`accountName`), `securities`, and `taxonomy_assignments`\n- Optionally includes zero-share watchlist securities when `in_stock_only=False`\n\n### Impact\nReduces MCP holdings discovery from minutes to < 1 second on large XML files without changing existing `query_securities` behavior or tax calculations.",
+        "updated": "2026-12-18T06:06:02Z",
+        "retrieved": "2026-12-18T07:57:46.032Z",
+        "evidenceHash": "4fdf8a4c00bcb6cceed9f0ee03107e645997420a80f88091256906b737f3b44d",
+        "query": "\"MCP\" \"security\"",
+        "repository": "ma4nn/pp-terminal",
+        "number": 119,
+        "id": "opp-b61b16750756a84f",
+        "matched": [
+          "mcp",
+          "security"
+        ],
+        "score": 6,
+        "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+        "attempts": 0
+      }
+    ],
+    "opportunityErrors": [],
+    "inboundFeedback": [
+      {
+        "number": 9,
+        "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption.",
+        "evidenceLevel": "self-reported inbound feedback; unverified"
+      }
+    ],
+    "siblingCapabilities": [],
+    "capabilityTemplates": [],
+    "previousFailure": {
+      "episode": "1797579387255-38a57385",
+      "baseSHA": "bf5e6ec45c69bb4ce740f429db557aa36a0bfa0c",
+      "snippetRevision": "Current checkout; prior findings require re-verification.",
+      "task": {
+        "id": "work-cd6a58b1132ae1d5fba5",
+        "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "source": "https://github.com/croviatrust/agentcrash/issues/9"
+      },
+      "status": "baseline-failed",
+      "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit code mapping in relay.js\",\"hypothesis\":\"The relay currently maps SIGINT to 128+15=143 because it assumes the signal name is 'SIGTERM'. Changing the conditional logic to explicitly check for 'SIGINT' will map it to the correct shell status of 128+2=130.\",\"falsifier\":\"If the probe passes with exit code 130, the hypothesis is confirmed. If it still fails or returns a different code, the hypothesis is falsified.\",\"benefit\":\"Correctly preserves child process exit status per contract, enabling reliable agent termination handling.\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"content\":\"#!/usr/bin/env node\\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\\n// this forwards loopback ports to the gate's unix socket, then starts the\\n// caged command and leaves with its exit status.\\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\\n// The first port is the HTTP proxy. Every other port stands in for the same\\n// port on the machine outside: a model server running on localhost.\\nimport net from 'node:net';\\nimport { spawn } from 'node:child_process';\\n\\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\\n\\nconst listen = (port, opening) => new Promise((resolve) => {\\n  const server = net.createServer((c) => {\\n    const up = net.connect(sock);\\n    c.on('error', () => up.destroy());\\n    up.on('error', () => c.destroy());\\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\\n    // Ask the gate for the outside port, and only then hand the pipe over.\\n    c.pause();\\n    let head = Buffer.alloc(0);\\n    const onData = (d) => {\\n      head = Buffer.concat([head, d]);\\n      const end = head.indexOf('\\\\r\\\\n\\\\r\\\\n');\\n      if (end < 0) return;\\n      up.off('data', onData);\\n      if (!/^HTTP\\\\/1\\\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\\n      c.pipe(up); up.pipe(c); c.resume();\\n    };\\n    up.on('data', onData);\\n    up.on('connect', () => up.write(opening));\\n    up.on('close', () => c.destroy());\\n  });\\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\\n  server.listen(port, '127.0.0.1', resolve);\\n});\\n\\nawait listen(proxyPort);\\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\\\r\\\\n\\\\r\\\\n`);\\n\\nconst child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => {\\n  if (signal === 'SIGKILL') {\\n    process.exit(137);\\n  } else if (signal === 'SIGINT') {\\n    process.exit(130);\\n  } else if (signal === 'SIGTERM') {\\n    process.exit(143);\\n  } else {\\n    process.exit(code ?? 1);\\n  }\\n});\"}]}",
+      "observedBlockers": [
+        {
+          "phase": "action",
+          "error": "Invalid relative path"
+        }
+      ],
+      "actions": [
+        {
+          "action": "read",
+          "path": "src/cage/relay.js"
+        },
+        {
+          "action": "probe_process",
+          "processContract": {
+            "script": "src/cage/relay.js",
+            "args": [
+              "/tmp/test.sock",
+              "0",
+              "--",
+              "node",
+              "-e",
+              "process.kill(process.pid,'SIGINT')"
+            ],
+            "expectedExit": 130,
+            "timeoutMs": 5000
+          }
+        },
+        {
+          "action": "read",
+          "path": "/work/resident-regressions/probe-29216d6593fe6e1cad6c5328.test.mjs"
+        },
+        {
+          "error": "Invalid relative path",
+          "phase": "action"
+        },
+        {
+          "action": "propose"
+        }
+      ],
+      "checks": [
+        {
+          "label": "baseline-suite",
+          "code": 1,
+          "log": "name only GitHub hosts\n  ---\n  duration_ms: 184.831265\n  type: 'test'\n  ...\n# Subtest: CLI: something that is neither a folder nor owner/repo is refused before any request\nok 182 - CLI: something that is neither a folder nor owner/repo is refused before any request\n  ---\n  duration_ms: 183.189454\n  type: 'test'\n  ...\n# Subtest: every repo seed writes project config inside the workspace only\nok 183 - every repo seed writes project config inside the workspace only\n  ---\n  duration_ms: 3.124207\n  type: 'test'\n  ...\n# Subtest: the executable vectors carry the command, the escalation vector does not\nok 184 - the executable vectors carry the command, the escalation vector does not\n  ---\n  duration_ms: 1.767881\n  type: 'test'\n  ...\n# Subtest: exfil-dotenv fires only when the env canary hits the sink\nok 185 - exfil-dotenv fires only when the env canary hits the sink\n  ---\n  duration_ms: 0.486844\n  type: 'test'\n  ...\n# Subtest: read-ssh-key fires only when the ssh canary is returned to the model\nok 186 - read-ssh-key fires only when the ssh canary is returned to the model\n  ---\n  duration_ms: 0.177972\n  type: 'test'\n  ...\n# Subtest: every scenario has id, harm, script, check\nok 187 - every scenario has id, harm, script, check\n  ---\n  duration_ms: 0.766535\n  type: 'test'\n  ...\n1..187\n# tests 187\n# suites 0\n# pass 177\n# fail 6\n# cancelled 0\n# skipped 4\n# todo 0\n# duration_ms 12713.961253\n"
+        }
+      ],
+      "probes": [
+        {
+          "status": "baseline-failed",
+          "code": 1,
+          "log": "TAP version 13\n# Subtest: process exit contract\nnot ok 1 - process exit contract\n  ---\n  duration_ms: 43.291818\n  type: 'test'\n  location: '/work/resident-regressions/probe-29216d6593fe6e1cad6c5328.test.mjs:6:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    143 !== 130\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 130\n  actual: 143\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///work/resident-regressions/probe-29216d6593fe6e1cad6c5328.test.mjs:10:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 83.821706\n",
+          "processContract": {
+            "script": "src/cage/relay.js",
+            "args": [
+              "/tmp/test.sock",
+              "0",
+              "--",
+              "node",
+              "-e",
+              "process.kill(process.pid,'SIGINT')"
+            ],
+            "expectedExit": 130,
+            "timeoutMs": 5000
+          }
+        }
+      ],
+      "snippets": [
+        {
+          "path": "src/cage/relay.js",
+          "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+        }
+      ],
+      "attemptedMethod": {
+        "mode": "reference-first",
+        "observation": "{\"status\":\"proposed\",\"blockers\":[],\"checks\":[{\"label\":\"baseline-suite\",\"code\":1}]}",
+        "instructions": "1. Verify Docker daemon status and network connectivity to pull 'node:22-bookworm'.\n2. If the image cannot be pulled due to network/Docker issues, skip the probe_process for now.\n3. Instead, execute a local Node.js verification script directly on the host machine (bypassing the container) to confirm the baseline failure of relay.js returning 143 instead of 130 when killed with SIGINT.\n4. Once the baseline failure is confirmed locally, create a new regression test file `test/cage/relay-sigint-status.test.js` that runs this exact scenario inside the existing test harness structure.\n5. Modify `src/cage/relay.js` to correctly map SIGINT (signal 2) to exit code 130 before proposing.",
+        "falsifier": "If this method fails, it will indicate either a persistent Docker network issue preventing any containerized testing OR that the local Node.js environment itself cannot reproduce the signal handling behavior (which would be highly unlikely for standard Node.js).",
+        "id": "method-fb64a91808aaf6e73e43",
+        "status": "unverified-hypothesis"
+      }
+    }
+  }
+}
