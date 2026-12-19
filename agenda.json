@@ -9,15 +9,8 @@
       "source": "https://github.com/croviatrust/agentcrash/issues/9",
       "evidenceHash": "accc3b45ebbd85735f1c",
       "status": "needs-research",
-      "attempts": 4,
+      "attempts": 5,
       "checkpoints": [
-        {
-          "episode": "1797674426976-c809dc6d",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "The probe_process action requires a valid script file to execute, but the repository structure does not contain src/command.js. The evidence from reading relay.js confirms the logic error: line 52 calculates exit status as `128 + (signal === 'SIGKILL' ? 9 : 15)`, which maps SIGINT to 143 instead of the expected 130. Without a working probe script to falsify this in isolation, I cannot execute the required experiment.",
-          "baseSHA": "3588dcc2647391c5132220236abf9d84d9bc8756"
-        },
         {
           "episode": "1797676576529-5f1f7eb9",
           "status": "stopped",
@@ -31,13 +24,20 @@
           "verdict": "stopped",
           "next": "What is the exact line in relay.js that calculates the exit code, and how should it be modified to use `code` directly when a signal is present?",
           "baseSHA": "3588dcc2647391c5132220236abf9d84d9bc8756"
+        },
+        {
+          "episode": "1797681403299-f00cca86",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "The proposed edit correctly implements the signal-specific exit codes (SIGINT->130, SIGTERM->143, SIGKILL->137) but requires a new regression test to verify it passes before being saved.",
+          "baseSHA": "3588dcc2647391c5132220236abf9d84d9bc8756"
         }
       ],
-      "lastEpisode": "1797678715895-186a368f",
-      "next": "What is the exact line in relay.js that calculates the exit code, and how should it be modified to use `code` directly when a signal is present?",
-      "recoveryCycles": 4,
+      "lastEpisode": "1797681403299-f00cca86",
+      "next": "The proposed edit correctly implements the signal-specific exit codes (SIGINT->130, SIGTERM->143, SIGKILL->137) but requires a new regression test to verify it passes before being saved.",
+      "recoveryCycles": 5,
       "lastFailure": {
-        "episode": "1797678715895-186a368f",
+        "episode": "1797681403299-f00cca86",
         "baseSHA": "3588dcc2647391c5132220236abf9d84d9bc8756",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
@@ -46,39 +46,75 @@
           "source": "https://github.com/croviatrust/agentcrash/issues/9"
         },
         "status": "stopped",
+        "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit code mapping in relay.js\",\"hypothesis\":\"The relay incorrectly maps SIGINT to 143 (128+15) instead of 130 (128+2). The ternary logic `signal === 'SIGKILL' ? 9 : 15` forces SIGINT to use the default 15.\",\"falsifier\":\"If the exit code remains 143 or changes to an incorrect value for other signals, the fix is invalid.\",\"benefit\":\"Preserves the child's actual exit status per contract; SIGINT now returns 130 as expected by shell conventions.\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"content\":\"#!/usr/bin/env node\\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\\n// this forwards loopback ports to the gate's unix socket, then starts the\\n// caged command and leaves with its exit status.\\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\\n// The first port is the HTTP proxy. Every other port stands in for the same\\n// port on the machine outside: a model server running on localhost.\\nimport net from 'node:net';\\nimport { spawn } from 'node:child_process';\\n\\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\\n\\nconst listen = (port, opening) => new Promise((resolve) => {\\n  const server = net.createServer((c) => {\\n    const up = net.connect(sock);\\n    c.on('error', () => up.destroy());\\n    up.on('error', () => c.destroy());\\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\\n    // Ask the gate for the outside port, and only then hand the pipe over.\\n    c.pause();\\n    let head = Buffer.alloc(0);\\n    const onData = (d) => {\\n      head = Buffer.concat([head, d]);\\n      const end = head.indexOf('\\\\r\\\\n\\\\r\\\\n');\\n      if (end < 0) return;\\n      up.off('data', onData);\\n      if (!/^HTTP\\\\/1\\\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\\n      c.pipe(up); up.pipe(c); c.resume();\\n    };\\n    up.on('data', onData);\\n    up.on('connect', () => up.write(opening));\\n    up.on('close', () => c.destroy());\\n  });\\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\\n  server.listen(port, '127.0.0.1', resolve);\\n});\\n\\nawait listen(proxyPort);\\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\\\r\\\\n\\\\r\\\\n`);\\n\\nconst child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => {\\n  if (signal === 'SIGKILL') return process.exit(137);\\n  if (signal === 'SIGTERM') return process.exit(143);\\n  if (signal === 'SIGINT') return process.exit(130);\\n  return process.exit(code ?? 1);\\n});\"}]}",
         "observedBlockers": [
           {
-            "phase": "inference",
-            "error": "Inference HTTP 500"
+            "phase": "action",
+            "error": "Code changes require a new regression test"
           },
           {
-            "phase": "action",
-            "error": "Read the Node script before requesting a process experiment"
+            "phase": "inference",
+            "error": "Inference output limit reached; emit a smaller action rather than a long explanation"
           }
         ],
-        "modelReasonUnverified": "The relay.js logic explicitly maps SIGINT to exit code 143 (128 + 15), but the task requires preserving the child's actual exit status (130 for SIGINT). The observed behavior confirms the bug: `child.on('exit', ...)` calculates a custom mapping instead of passing through the signal-derived code.",
+        "modelReasonUnverified": "The proposed edit correctly implements the signal-specific exit codes (SIGINT->130, SIGTERM->143, SIGKILL->137) but requires a new regression test to verify it passes before being saved.",
         "actions": [
-          {
-            "error": "Inference HTTP 500",
-            "phase": "inference"
-          },
-          {
-            "action": "probe_process"
-          },
-          {
-            "error": "Read the Node script before requesting a process experiment",
-            "phase": "action"
-          },
           {
             "action": "read",
             "path": "src/cage/relay.js"
+          },
+          {
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/test.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "process.kill(process.pid,'SIGINT')"
+              ],
+              "expectedExit": 143,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "action": "propose"
+          },
+          {
+            "error": "Code changes require a new regression test",
+            "phase": "action"
+          },
+          {
+            "error": "Inference output limit reached; emit a smaller action rather than a long explanation",
+            "phase": "inference"
           },
           {
             "action": "stop"
           }
         ],
         "checks": [],
-        "probes": [],
+        "probes": [
+          {
+            "status": "baseline-passed",
+            "code": 0,
+            "log": "TAP version 13\n# Subtest: process exit contract\nok 1 - process exit contract\n  ---\n  duration_ms: 61.344291\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 121.480552\n",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/test.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "process.kill(process.pid,'SIGINT')"
+              ],
+              "expectedExit": 143,
+              "timeoutMs": 5000
+            }
+          }
+        ],
         "snippets": [
           {
             "path": "src/cage/relay.js",
@@ -87,14 +123,14 @@
         ],
         "attemptedMethod": {
           "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
-          "instructions": "Execute a new probe_process action with an updated `processContract`. Change the `args` to explicitly invoke the Node.js binary found at `/usr/bin/node` (or the path returned by `which node`) directly, bypassing the need for the container image pull. Use the same script logic but ensure the executable path is resolved locally.",
-          "falsifier": "If this method fails with a different error (e.g., permission denied or 'command not found'), it confirms the issue is environment isolation rather than the relay.js logic. If it succeeds in running and exits with 130, the previous failure was purely environmental.",
-          "id": "method-f9ee1e0f42a66ca46651",
+          "observation": "{\"status\":\"proposed\",\"blockers\":[{\"phase\":\"inference\",\"error\":\"Inference output limit reached; emit a smaller action rather than a long explanation\"}],\"checks\":[{\"label\":\"baseline-suite\",\"code\":1}]}",
+          "instructions": "Execute a second probe_process with the exact same command as the first one to verify the exit code remains 143. If confirmed, proceed to edit src/cage/relay.js to change the ternary logic in child.on('exit') from `signal === 'SIGKILL' ? 9 : 15` to `signal === 'SIGINT' ? 2 : (signal === 'SIGTERM' ? 15 : code)`, ensuring SIGINT maps to 2.",
+          "falsifier": "If the exit code changes to 130 after this edit, the fix is correct. If it remains 143 or introduces new failures for SIGTERM/SIGKILL, the logic mapping requires further adjustment.",
+          "id": "method-1bb643e144ca0542d45c",
           "status": "unverified-hypothesis"
         }
       },
-      "cooldownUntil": "2026-12-19T11:31:27.453Z"
+      "cooldownUntil": "2026-12-19T12:24:51.932Z"
     },
     {
       "id": "work-076f5081f877a4ab417c",
