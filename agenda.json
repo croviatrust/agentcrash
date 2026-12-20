@@ -2,6 +2,100 @@
   "version": 1,
   "tasks": [
     {
+      "id": "work-cd6a58b1132ae1d5fba5",
+      "repo": "croviatrust/agentcrash",
+      "goal": "maintain",
+      "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+      "source": "https://github.com/croviatrust/agentcrash/issues/9",
+      "evidenceHash": "accc3b45ebbd85735f1c",
+      "status": "needs-research",
+      "attempts": 1,
+      "checkpoints": [
+        {
+          "episode": "1797809391164-54843332",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "Propose changing the signal mapping in relay.js to use standard shell exit codes (SIGINT=2, SIGTERM=15, SIGKILL=9).",
+          "baseSHA": "a0f2b6725ac10f065679d78beeb397ea86355120"
+        }
+      ],
+      "lastEpisode": "1797809391164-54843332",
+      "next": "Propose changing the signal mapping in relay.js to use standard shell exit codes (SIGINT=2, SIGTERM=15, SIGKILL=9).",
+      "recoveryCycles": 1,
+      "lastFailure": {
+        "episode": "1797809391164-54843332",
+        "baseSHA": "a0f2b6725ac10f065679d78beeb397ea86355120",
+        "snippetRevision": "Current checkout; prior findings require re-verification.",
+        "task": {
+          "id": "work-cd6a58b1132ae1d5fba5",
+          "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+          "source": "https://github.com/croviatrust/agentcrash/issues/9"
+        },
+        "status": "stopped",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          }
+        ],
+        "modelReasonUnverified": "The probe confirms the bug: relay.js exits 143 (128+15) for SIGINT instead of 130 (128+2). The code maps 'SIGINT' to signal value 15, but the shell convention is 2. No further tool execution is needed to propose a fix.",
+        "actions": [
+          {
+            "action": "probe_process"
+          },
+          {
+            "error": "Read the Node script before requesting a process experiment",
+            "phase": "action"
+          },
+          {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.",
+            "phase": "action"
+          },
+          {
+            "action": "probe"
+          },
+          {
+            "action": "stop"
+          }
+        ],
+        "checks": [],
+        "probes": [
+          {
+            "status": "baseline-passed",
+            "code": 0,
+            "log": "TAP version 13\n# 143\n# Subtest: resident-regressions/probe-29557a4e46cbd9025b11eee8.test.mjs\nok 1 - resident-regressions/probe-29557a4e46cbd9025b11eee8.test.mjs\n  ---\n  duration_ms: 75.118933\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 80.561841\n"
+          }
+        ],
+        "snippets": [
+          {
+            "path": "src/cage/relay.js",
+            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+          }
+        ],
+        "attemptedMethod": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"proposed\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[{\"label\":\"baseline-suite\",\"code\":1}]}",
+          "instructions": "Execute a new probe_process using a valid Unix socket path created by the controller or an existing one, ensuring the relay script can actually connect before attempting to kill the child. Use a pre-existing socket from a prior successful run if available, or instruct the controller to create a temporary socket file at a known path (e.g., /tmp/relay_test.sock) before running the probe. The script logic requires an active connection to proceed; without it, the 'child' process never starts.",
+          "falsifier": "If this method fails again with a different error (e.g., permission denied or still hangs), it confirms the socket path is invalid or inaccessible. If it succeeds in spawning and killing the child but exits with 143 instead of 130, it confirms the code logic bug exists and allows for the next step: editing relay.js to fix the exit status calculation.",
+          "id": "method-98ed504aecc38a67d236",
+          "status": "unverified-hypothesis"
+        }
+      },
+      "cooldownUntil": "2026-12-20T23:47:36.654Z"
+    },
+    {
       "id": "work-e7623c1199f9ca6dbb82",
       "repo": "croviatrust/agentcrash",
       "goal": "create",
@@ -320,10 +414,11 @@
       "goal": "create",
       "objective": "Investigate the reported need: [triage] clawhub:chanathepb-netizen/ori-mcp-security-auditor@1.0.0",
       "source": "https://github.com/aryan2621/antidote/issues/2332",
-      "evidenceHash": "730dc3f0329cd7274221",
+      "evidenceHash": "4e9b910a932ca2ad4e6a",
       "status": "queued",
       "attempts": 0,
-      "checkpoints": []
+      "checkpoints": [],
+      "next": "Source evidence changed; re-evaluate rather than assume the old diagnosis."
     },
     {
       "id": "work-fd8524d994595ad95799",
@@ -332,17 +427,6 @@
       "objective": "Investigate the reported need: security(mcp): MCP secret scrubbing is bypassed in debug logs for notifications and truncated stdout previews",
       "source": "https://github.com/nkmohit/shale/issues/601",
       "evidenceHash": "580cdd7ea88304c01553",
-      "status": "queued",
-      "attempts": 0,
-      "checkpoints": []
-    },
-    {
-      "id": "work-470b9e8fbe972bdbe836",
-      "repo": "croviatrust/agentcrash",
-      "goal": "create",
-      "objective": "Investigate the reported need: QA: end-to-end OIDC/MCP OAuth security regression and CI coverage",
-      "source": "https://github.com/HearthCore/hermcp/issues/121",
-      "evidenceHash": "3f40e3b493dcd9a9c5a0",
       "status": "queued",
       "attempts": 0,
       "checkpoints": []
