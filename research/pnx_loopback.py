@@ -42,5 +42,8 @@ with HTTPServer(('127.0.0.1', 0), Sink) as sink, tempfile.TemporaryDirectory() a
             if p.poll() is None: p.send_signal(signal.SIGINT)
             p.wait(timeout=5)
         print(mode,response.status,len(hits)-before,flush=True)
-        assert (response.status,len(hits)-before)==((403,0) if mode=='enforce' else (200,1))
+        expected = (403, 0) if mode == 'enforce' else (200, 1)
+        observed = (response.status, len(hits) - before)
+        if observed != expected:
+            raise SystemExit(f'{mode}: expected {expected}, observed {observed}')
     sink.shutdown()
