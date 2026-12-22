@@ -2,6 +2,103 @@
   "version": 1,
   "tasks": [
     {
+      "id": "work-cd6a58b1132ae1d5fba5",
+      "repo": "croviatrust/agentcrash",
+      "goal": "maintain",
+      "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+      "source": "https://github.com/croviatrust/agentcrash/issues/9",
+      "evidenceHash": "accc3b45ebbd85735f1c",
+      "status": "needs-research",
+      "attempts": 1,
+      "checkpoints": [
+        {
+          "episode": "1797933378747-58bcd906",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "Execute a new probe_process with SIGINT to observe the actual exit code (143 vs 130), then use that specific failure to generate the regression test source required before proposing the fix.",
+          "baseSHA": "caba80db46e8add0751227da31402f4a7cf07b8e"
+        }
+      ],
+      "lastEpisode": "1797933378747-58bcd906",
+      "next": "Execute a new probe_process with SIGINT to observe the actual exit code (143 vs 130), then use that specific failure to generate the regression test source required before proposing the fix.",
+      "recoveryCycles": 1,
+      "lastFailure": {
+        "episode": "1797933378747-58bcd906",
+        "baseSHA": "caba80db46e8add0751227da31402f4a7cf07b8e",
+        "snippetRevision": "Current checkout; prior findings require re-verification.",
+        "task": {
+          "id": "work-cd6a58b1132ae1d5fba5",
+          "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+          "source": "https://github.com/croviatrust/agentcrash/issues/9"
+        },
+        "status": "stopped",
+        "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit code mapping in relay.js\",\"hypothesis\":\"The relay strips the signal number from exit codes, converting SIGINT (130) to 143 by treating it as a normal exit code. The fix maps signals correctly using Node's platform signal table.\",\"falsifier\":\"A probe_process with SIGINT should return 130 after the fix and 143 before; if the probe fails or returns unexpected values, the hypothesis is falsified.\",\"benefit\":\"Preserves child exit status as per contract, ensuring SIGINT=130, SIGTERM=143, SIGKILL=137.\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"before\":\"child.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\",\"after\":\"const SIGNAL_MAP = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 }; child.on('exit', (code, signal) => {\\n  const sigNum = SIGNAL_MAP[signal];\\n  if (sigNum !== undefined) process.exit(128 + sigNum);\\n  else process.exit(code ?? 1);\\n});\"}]}",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          },
+          {
+            "phase": "action",
+            "error": "Code changes require a new regression test"
+          }
+        ],
+        "modelReasonUnverified": "No failing probeId exists to anchor the regression test; the task requires a new test that fails on the original code, but I cannot create a new regression without first executing a probe_process to observe the actual failure mode and generate the test source.",
+        "actions": [
+          {
+            "action": "probe_process"
+          },
+          {
+            "error": "Read the Node script before requesting a process experiment",
+            "phase": "action"
+          },
+          {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.",
+            "phase": "action"
+          },
+          {
+            "action": "propose"
+          },
+          {
+            "error": "Code changes require a new regression test",
+            "phase": "action"
+          },
+          {
+            "action": "stop"
+          }
+        ],
+        "checks": [],
+        "probes": [],
+        "snippets": [
+          {
+            "path": "src/cage/relay.js",
+            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+          }
+        ],
+        "attemptedMethod": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"},{\"phase\":\"action\",\"error\":\"Invalid relative path\"}],\"checks\":[]}",
+          "instructions": "Execute a new probe_process using an explicitly available Node.js version (e.g., 'node:20-bookworm' or 'nodejs:20-alpine') in the args to bypass the missing image dependency. Ensure the script path and arguments remain identical to the original failing attempt, only changing the image tag.",
+          "falsifier": "If this method fails again with a different error (e.g., permission denied on socket), it confirms the issue is not the Node version but an environment constraint; if it succeeds in reproducing exit code 143 instead of 130, the fix requires editing relay.js to correct the signal mapping.",
+          "id": "method-6abb5d04559172186e9e",
+          "status": "unverified-hypothesis"
+        }
+      },
+      "cooldownUntil": "2026-12-22T10:15:55.023Z"
+    },
+    {
       "id": "work-e7623c1199f9ca6dbb82",
       "repo": "croviatrust/agentcrash",
       "goal": "create",
@@ -342,17 +439,6 @@
       "objective": "Investigate the reported need: security(mcp): MCP secret scrubbing is bypassed in debug logs for notifications and truncated stdout previews",
       "source": "https://github.com/nkmohit/shale/issues/601",
       "evidenceHash": "580cdd7ea88304c01553",
-      "status": "queued",
-      "attempts": 0,
-      "checkpoints": []
-    },
-    {
-      "id": "work-ea953d519c46ecda7e4d",
-      "repo": "croviatrust/agentcrash",
-      "goal": "create",
-      "objective": "Investigate the reported need: [M03 · MCP security] MCP proposal review, permissions and remote-agent security gates",
-      "source": "https://github.com/Jamula/FamilyTree/issues/46",
-      "evidenceHash": "3bd965bdd0b4fa81dd04",
       "status": "queued",
       "attempts": 0,
       "checkpoints": []
