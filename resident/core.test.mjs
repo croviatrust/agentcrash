@@ -360,3 +360,17 @@ test('a repeated source read explicitly leaves execution and proposal available'
     ask:async messages=>{saw ||= messages.some(m=>m.content.includes('does NOT block probe'));return {text:JSON.stringify(actions.shift())};}});
   assert.ok(saw);assert.equal(e.status,'proposed');
 });
+
+test('a read becomes available again when its evidence leaves the conversation', async t => {
+  const root = fixture(t);
+  const read = { action: 'read', path: 'src/value.js' };
+  const actions = [read, { action: 'search', query: 'nothing-matches', decision: 'x'.repeat(28000) }, read,
+    { action: 'stop', reason: 'Read recovered' }];
+  const visible = [];
+  await investigate({ root, repo: 'croviatrust/agentcrash', state: initialState(), context: {}, strategy,
+    ask: async messages => {
+      visible.push(messages.some(message => message.content.includes('"complete":true')));
+      return { text: JSON.stringify(actions.shift()) };
+    } });
+  assert.deepEqual(visible, [false, true, false, true]);
+});
