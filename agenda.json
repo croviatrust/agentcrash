@@ -9,7 +9,7 @@
       "source": "https://github.com/croviatrust/agentcrash/issues/9",
       "evidenceHash": "accc3b45ebbd85735f1c",
       "status": "needs-research",
-      "attempts": 2,
+      "attempts": 3,
       "checkpoints": [
         {
           "episode": "1798379712497-35cdfab3",
@@ -24,13 +24,20 @@
           "verdict": "stopped",
           "next": "Execute a fresh probe_process with explicit --no-docker-pull flag or switch to cached node:20-bookworm image to verify if the signal mapping bug exists in isolation before proposing an edit.",
           "baseSHA": "469dda3952706dfe0eb0d81fa2e1b9d8bd0884a0"
+        },
+        {
+          "episode": "1798383305489-0e9d8e7b",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "The operation was aborted due to timeout",
+          "baseSHA": "469dda3952706dfe0eb0d81fa2e1b9d8bd0884a0"
         }
       ],
-      "lastEpisode": "1798381913481-e2206482",
-      "next": "Execute a fresh probe_process with explicit --no-docker-pull flag or switch to cached node:20-bookworm image to verify if the signal mapping bug exists in isolation before proposing an edit.",
-      "recoveryCycles": 2,
+      "lastEpisode": "1798383305489-0e9d8e7b",
+      "next": "The operation was aborted due to timeout",
+      "recoveryCycles": 3,
       "lastFailure": {
-        "episode": "1798381913481-e2206482",
+        "episode": "1798383305489-0e9d8e7b",
         "baseSHA": "469dda3952706dfe0eb0d81fa2e1b9d8bd0884a0",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
@@ -41,59 +48,22 @@
         "status": "stopped",
         "observedBlockers": [
           {
-            "phase": "action",
-            "error": "Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file."
+            "phase": "recovery",
+            "error": "The operation was aborted due to timeout"
           }
         ],
-        "modelReasonUnverified": "Insufficient evidence to confirm the signal mapping bug without executing the probe_process directly; the existing probe test file does not exist yet and cannot be used for verification.",
+        "modelReasonUnverified": "Recovery research did not produce a valid method.",
         "actions": [
           {
-            "action": "read",
-            "path": "src/cage/relay.js"
-          },
-          {
-            "action": "read",
-            "path": "src/cage/relay.js"
-          },
-          {
-            "error": "Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.",
-            "phase": "action"
-          },
-          {
-            "action": "probe"
-          },
-          {
-            "action": "read",
-            "path": "resident-regressions/probe-017f49e50a33f57b2d258793.test.mjs"
-          },
-          {
-            "action": "stop"
+            "error": "The operation was aborted due to timeout",
+            "phase": "recovery"
           }
         ],
         "checks": [],
-        "probes": [
-          {
-            "status": "baseline-passed",
-            "code": 0,
-            "log": "TAP version 13\n# 143\n# Subtest: resident-regressions/probe-017f49e50a33f57b2d258793.test.mjs\nok 1 - resident-regressions/probe-017f49e50a33f57b2d258793.test.mjs\n  ---\n  duration_ms: 67.98047\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 73.377038\n"
-          }
-        ],
-        "snippets": [
-          {
-            "path": "src/cage/relay.js",
-            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
-          }
-        ],
-        "attemptedMethod": {
-          "mode": "contract-first",
-          "observation": "{\"status\":\"proposed\",\"blockers\":[],\"checks\":[{\"label\":\"baseline-suite\",\"code\":1}]}",
-          "instructions": "Execute a fresh `probe_process` with an explicit `--no-docker-pull` flag (if supported by the underlying harness) or switch the target image to one that is guaranteed to be cached locally (e.g., 'node:20-bookworm' if available, or ensure the environment variable `DOCKER_CACHE_ENABLED=true` is set). If Docker pull is mandatory and blocking, use a `custom` mode with a pre-built container ID or a local node binary path instead of relying on image pulling. The goal is to isolate the relay.js execution from the environment setup noise.",
-          "falsifier": "If this method fails again, it indicates either a persistent network/Docker daemon issue in the current agent context or that the specific signal handling logic in `relay.js` is not being reached due to an earlier initialization hang. If the probe succeeds and still returns 143 (or if the previous baseline failure was real), we will proceed to verify the signal mapping logic directly.",
-          "id": "method-cc94ea07bcf669a0f60a",
-          "status": "unverified-hypothesis"
-        }
+        "probes": [],
+        "snippets": []
       },
-      "cooldownUntil": "2026-12-27T14:50:13.618Z"
+      "cooldownUntil": "2026-12-27T15:10:05.498Z"
     },
     {
       "id": "work-3a478c468c3df0daaad9",
