@@ -9,7 +9,7 @@
       "source": "https://github.com/croviatrust/agentcrash/issues/9",
       "evidenceHash": "accc3b45ebbd85735f1c",
       "status": "needs-research",
-      "attempts": 2,
+      "attempts": 3,
       "checkpoints": [
         {
           "episode": "1798498588606-987fd52a",
@@ -24,13 +24,20 @@
           "verdict": "stopped",
           "next": "Inference output limit reached; emit a smaller action rather than a long explanation",
           "baseSHA": "0939010b54fcbc10c2a732b8b0ded7c2d015008f"
+        },
+        {
+          "episode": "1798501880332-728b466e",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "Run a simpler, direct test: spawn `relay.js` inside the cage, kill the relay process itself with SIGINT, and check its exit code. This isolates the signal handling from the child process logic to determine if the bug is in the relay's own signal handling or the child process interaction.",
+          "baseSHA": "0939010b54fcbc10c2a732b8b0ded7c2d015008f"
         }
       ],
-      "lastEpisode": "1798499983681-db80f013",
-      "next": "Inference output limit reached; emit a smaller action rather than a long explanation",
-      "recoveryCycles": 2,
+      "lastEpisode": "1798501880332-728b466e",
+      "next": "Run a simpler, direct test: spawn `relay.js` inside the cage, kill the relay process itself with SIGINT, and check its exit code. This isolates the signal handling from the child process logic to determine if the bug is in the relay's own signal handling or the child process interaction.",
+      "recoveryCycles": 3,
       "lastFailure": {
-        "episode": "1798499983681-db80f013",
+        "episode": "1798501880332-728b466e",
         "baseSHA": "0939010b54fcbc10c2a732b8b0ded7c2d015008f",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
@@ -41,22 +48,81 @@
         "status": "stopped",
         "observedBlockers": [
           {
-            "phase": "recovery",
-            "error": "Inference output limit reached; emit a smaller action rather than a long explanation"
+            "phase": "action",
+            "error": "Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file."
           }
         ],
-        "modelReasonUnverified": "Recovery research did not produce a valid method.",
+        "modelReasonUnverified": "The probe executed the exact reproduction script but returned exit code 1 (generic failure) instead of the expected 130, and the log shows a TAP test assertion failure where `actual: 0` was observed against `expected: 130`. This indicates the relay process itself exited with code 0 (success), not 130. The signal handling logic in `relay.js` (`child.on('exit', ...)` does map SIGINT to 128+2=130), but the child process likely exited cleanly with code 0 before receiving the kill signal, or the signal was not delivered correctly. The probe failed because the test expected 130 but got 0 (or the test framework itself failed). Without seeing the actual `child` exit event in the relay's logs or a direct confirmation that the child received SIGINT and exited with code 130, I cannot confirm the bug exists as described. The probe result (`actual: 0`) contradicts the hypothesis that the child exits with 143 (or even 130) on SIGINT; it suggests the child process finished normally or the signal handling didn't trigger a non-zero exit in the way expected. I need to verify if the child actually received the signal and what its exit code was, rather than assuming the relay's logic is wrong based on an unverified probe result.",
         "actions": [
           {
-            "error": "Inference output limit reached; emit a smaller action rather than a long explanation",
-            "phase": "recovery"
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "action": "read",
+            "path": "src/cage/relay.js"
+          },
+          {
+            "error": "Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.",
+            "phase": "action"
+          },
+          {
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/unused-agenthub-task.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "\"process.kill(process.pid, 'SIGINT')\""
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "action": "stop"
           }
         ],
         "checks": [],
-        "probes": [],
-        "snippets": []
+        "probes": [
+          {
+            "status": "baseline-failed",
+            "code": 1,
+            "log": "TAP version 13\n# Subtest: process exit contract\nnot ok 1 - process exit contract\n  ---\n  duration_ms: 49.807788\n  type: 'test'\n  location: '/work/resident-regressions/probe-3c57c679ae31a780cabd0984.test.mjs:6:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    0 !== 130\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 130\n  actual: 0\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///work/resident-regressions/probe-3c57c679ae31a780cabd0984.test.mjs:10:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 95.502443\n",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/unused-agenthub-task.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "\"process.kill(process.pid, 'SIGINT')\""
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          }
+        ],
+        "snippets": [
+          {
+            "path": "src/cage/relay.js",
+            "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+          }
+        ],
+        "attemptedMethod": {
+          "mode": "reference-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/command.js'\"}],\"checks\":[]}",
+          "instructions": "1. Execute `npm install` or equivalent to ensure all dependencies and local Docker images (specifically 'node:22-bookworm') are present before running any process probes.\n2. Once the image is available, run the exact reproduction script from the task body using `spawnSync` against `src/cage/relay.js` to confirm the baseline failure (exit 143).\n3. If the baseline fails as expected, proceed to edit `src/cage/relay.js` to correctly map SIGINT signal codes to exit status 130 instead of the current default behavior.",
+          "falsifier": "If the 'node:22-bookworm' image cannot be pulled or installed after waiting for network/cache propagation, the probe will fail again with an image-not-found error, confirming that tooling readiness is the blocker, not a code logic issue.",
+          "id": "method-4fd5eff7956c3bc93f39",
+          "status": "unverified-hypothesis"
+        }
       },
-      "cooldownUntil": "2026-12-28T23:34:43.686Z"
+      "cooldownUntil": "2026-12-29T00:10:42.878Z"
     },
     {
       "id": "work-3a478c468c3df0daaad9",
