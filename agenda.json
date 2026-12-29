@@ -8,16 +8,9 @@
       "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
       "source": "https://github.com/croviatrust/agentcrash/issues/9",
       "evidenceHash": "accc3b45ebbd85735f1c",
-      "status": "needs-research",
-      "attempts": 5,
+      "status": "blocked",
+      "attempts": 6,
       "checkpoints": [
-        {
-          "episode": "1798501880332-728b466e",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Run a simpler, direct test: spawn `relay.js` inside the cage, kill the relay process itself with SIGINT, and check its exit code. This isolates the signal handling from the child process logic to determine if the bug is in the relay's own signal handling or the child process interaction.",
-          "baseSHA": "0939010b54fcbc10c2a732b8b0ded7c2d015008f"
-        },
         {
           "episode": "1798504315762-e57d0d3a",
           "status": "baseline-failed",
@@ -31,13 +24,20 @@
           "verdict": "stopped",
           "next": "Execute a corrected probe_process with '$NODE' as the Node executable argument to verify if the logic error is the only cause of the incorrect exit status, or if there are other environmental factors at play.",
           "baseSHA": "0939010b54fcbc10c2a732b8b0ded7c2d015008f"
+        },
+        {
+          "episode": "1798509511443-6b5b29ad",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "How does the relay receive the signal from the child process? Does it forward the signal to itself, or is the signal received via an event that triggers the exit handler with the correct signal name?",
+          "baseSHA": "0939010b54fcbc10c2a732b8b0ded7c2d015008f"
         }
       ],
-      "lastEpisode": "1798506598850-2fc59b74",
-      "next": "Execute a corrected probe_process with '$NODE' as the Node executable argument to verify if the logic error is the only cause of the incorrect exit status, or if there are other environmental factors at play.",
-      "recoveryCycles": 5,
+      "lastEpisode": "1798509511443-6b5b29ad",
+      "next": "How does the relay receive the signal from the child process? Does it forward the signal to itself, or is the signal received via an event that triggers the exit handler with the correct signal name?",
+      "recoveryCycles": 6,
       "lastFailure": {
-        "episode": "1798506598850-2fc59b74",
+        "episode": "1798509511443-6b5b29ad",
         "baseSHA": "0939010b54fcbc10c2a732b8b0ded7c2d015008f",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
@@ -46,6 +46,7 @@
           "source": "https://github.com/croviatrust/agentcrash/issues/9"
         },
         "status": "stopped",
+        "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit status calculation in relay.js\",\"hypothesis\":\"The relay incorrectly maps signals to exit codes by hardcoding SIGTERM=15 and SIGKILL=9, ignoring the actual signal number from Node's platform table. This causes SIGINT (signal 2) to be reported as 130 (128+2) only if the hardcoded logic accidentally aligns or if the signal is misidentified.\",\"falsifier\":\"If this method does not help, the new regression test will still show 143 after the edit, indicating the signal-to-code mapping logic remains incorrect or there are other environmental factors at play.\",\"benefit\":\"Correctly reports child exit status per Node.js conventions (SIGINT=130, SIGTERM=143, SIGKILL=137), ensuring the relay's contract is preserved.\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"content\":\"#!/usr/bin/env node\\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\\n// this forwards loopback ports to the gate's unix socket, then starts the\\n// caged command and leaves with its exit status.\\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\\n// The first port is the HTTP proxy. Every other port stands in for the same\\n// port on the machine outside: a model server running on localhost.\\nimport net from 'node:net';\\nimport { spawn } from 'node:child_process';\\nconst signalMap = {\\n  'SIGINT': 2,\\n  'SIGTERM': 15,\\n  'SIGHUP': 1,\\n  'SIGKILL': 9\\n};\\n\\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\\n\\nconst listen = (port, opening) => new Promise((resolve) => {\\n  const server = net.createServer((c) => {\\n    const up = net.connect(sock);\\n    c.on('error', () => up.destroy());\\n    up.on('error', () => c.destroy());\\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\\n    // Ask the gate for the outside port, and only then hand the pipe over.\\n    c.pause();\\n    let head = Buffer.alloc(0);\\n    const onData = (d) => {\\n      head = Buffer.concat([head, d]);\\n      const end = head.indexOf('\\\\r\\\\n\\\\r\\\\n');\\n      if (end < 0) return;\\n      up.off('data', onData);\\n      if (!/^HTTP\\\\/1\\\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\\n      c.pipe(up); up.pipe(c); c.resume();\\n    };\\n    up.on('data', onData);\\n    up.on('connect', () => up.write(opening));\\n    up.on('close', () => c.destroy());\\n  });\\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\\n  server.listen(port, '127.0.0.1', resolve);\\n});\\n\\nawait listen(proxyPort);\\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\\\r\\\\n\\\\r\\\\n`);\\n\\nconst child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => {\\n  const sigNum = signal ? signalMap[signal] : undefined;\\n  process.exit(sigNum !== undefined ? 128 + sigNum : code ?? 0);\\n});\"}]}",
         "observedBlockers": [
           {
             "phase": "action",
@@ -53,10 +54,10 @@
           },
           {
             "phase": "action",
-            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
+            "error": "Code changes require a new regression test"
           }
         ],
-        "modelReasonUnverified": "The probe_process action requires the Node executable to be passed as a literal string argument (e.g., '$NODE' or 'node'), but the previous attempt used null for args[3]. The code snippet shows `child.on('exit', ...)` calculates exit status incorrectly: it maps SIGINT ('SIGINT') to 128+15=143 instead of 128+2=130. However, without executing a corrected probe that uses the proper Node executable string, I cannot confirm if this is the sole issue or if there are other environment-specific behaviors preventing the expected exit code propagation.",
+        "modelReasonUnverified": "The probe_process action failed because the relay.js script itself was killed by SIGINT (via process.kill(process.pid, 'SIGINT')), which causes Node to exit with code 137 (SIGKILL), not 143. The original bug report states the relay exits with 143 when its child terminates with SIGINT. This implies the bug is in how the relay handles the *child's* signal, not its own. The current code `process.on(sig, () => child.kill(sig))` forwards signals to the child, but the exit handler logic `signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1` is flawed: it assumes SIGINT results in signal 'SIGKILL' or 'SIGTERM', which is incorrect. The relay likely receives a signal from the child, but the mapping logic is wrong. To verify the exact behavior and isolate the bug, we need to run the relay as a child process of another Node process that can send a signal to it, rather than killing the relay itself.",
         "actions": [
           {
             "action": "probe_process"
@@ -70,23 +71,10 @@
             "path": "src/cage/relay.js"
           },
           {
-            "action": "probe_process",
-            "processContract": {
-              "script": "src/cage/relay.js",
-              "args": [
-                "/tmp/unused-agenthub-task.sock",
-                "0",
-                "--",
-                null,
-                "-e",
-                "process.kill(process.pid,'SIGINT')"
-              ],
-              "expectedExit": 130,
-              "timeoutMs": 5000
-            }
+            "action": "propose"
           },
           {
-            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.",
+            "error": "Code changes require a new regression test",
             "phase": "action"
           },
           {
@@ -102,15 +90,15 @@
           }
         ],
         "attemptedMethod": {
-          "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Invalid relative path\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/probe-624ad44f92a763a2c911762d.test.mjs'\"}],\"checks\":[]}",
-          "instructions": "Execute a new probe process directly against `src/cage/relay.js` using the exact reproduction command from the task description (`node relay.js ... -e \"process.kill(process.pid, 'SIGINT')\"`). Capture the exit code (expected 143) and log it to verify the baseline failure without attempting to read or write any missing test files. Once the baseline is confirmed via direct execution, propose a minimal edit to `src/cage/relay.js` specifically targeting the `child.on('exit')` handler logic.",
-          "falsifier": "If this method fails again, it would indicate that the Node environment itself cannot execute the script or that the signal handling is fundamentally broken beyond simple code modification, requiring a deeper investigation into the runtime environment rather than source code edits.",
-          "id": "method-96a1b5b80dc948595003",
+          "mode": "custom",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+          "instructions": "Execute a new regression test using `spawnSync` to verify the failure: spawn `relay.js` with a child process that sends SIGINT. Capture the exit status; it should be 143 (failure) before the fix. Then, modify `src/cage/relay.js` specifically in the `child.on('exit')` handler to calculate the correct exit code: if a signal is present, return `128 + signal_number`; otherwise return the numeric code. Ensure no other files or tests are touched.",
+          "falsifier": "If this method does not help, the new regression test will still show 143 after the edit, indicating the signal-to-code mapping logic remains incorrect.",
+          "id": "method-613766ad7ae4b15041d6",
           "status": "unverified-hypothesis"
         }
       },
-      "cooldownUntil": "2026-12-29T01:29:11.285Z"
+      "cooldownUntil": "2026-12-29T02:21:00.544Z"
     },
     {
       "id": "work-3a478c468c3df0daaad9",
