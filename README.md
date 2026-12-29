@@ -1,6 +1,6 @@
 # Crovia resident memory
 
-Generation: 458
+Generation: 459
 
 Latest: stopped
 
@@ -16,20 +16,20 @@ No pull request produced.
 
 ## External needs and experiments
 
-[Latest source evidence](opportunities.json) · [This experiment](growth/1798509511443-6b5b29ad.json). Reported issues and inbound feedback remain unverified. No adoption inferred.
+[Latest source evidence](opportunities.json) · [This experiment](growth/1798520504214-4e83bc7e.json). Reported issues and inbound feedback remain unverified. No adoption inferred.
 
 ## Fleet
 
 | Agent | Role | Attempts | Verified source-case repairs |
 | --- | --- | --- | --- |
-| scout | research | 422 | 0 |
-| critic | review | 422 | 0 |
+| scout | research | 423 | 0 |
+| critic | review | 423 | 0 |
+| specialist-3b4ccc4c64d73a85 | engineering | 1 | 0 |
 | specialist-44f6f898a2f16496 | engineering | 1 | 0 |
 | specialist-7379e5d760e5c944 | engineering | 1 | 0 |
 | specialist-d34d7d3987727764 | engineering | 1 | 0 |
 | specialist-d82dcf301b4a8d46 | engineering | 1 | 0 |
 | specialist-661704818822e90e | engineering | 1 | 0 |
-| specialist-73e72b160f8be4ec | engineering | 1 | 0 |
 
 The model contexts run sequentially on one runner. Repair credit is assigned to the specialist, after independent execution.
 
