@@ -40,6 +40,7 @@ function page({ root, title, description, url, body, home = false }) {
 <link rel="stylesheet" href="${root}record.css">
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to content</a>
 <header class="top">
   <a class="brand" href="${root}"${home ? ' aria-current="page"' : ''}>${BRAND}</a>
   <nav aria-label="Site">
@@ -49,7 +50,7 @@ function page({ root, title, description, url, body, home = false }) {
     <a href="${REPO}">GitHub</a>
   </nav>
 </header>
-<main>
+<main id="main-content" tabindex="-1">
 ${body}
 </main>
 <footer class="foot">
@@ -65,26 +66,32 @@ ${body}
 function cell(root, suite, r, moved) {
   const was = moved[movedKey(suite, r)];
   const label = `${agentLabel(r.agent)}, ${modeLabel(r.agent, r.mode)}. ${r.title}: ${WORD[r.verdict]}${was ? ` (${WORD[was.from]} in ${was.version})` : ''}`;
-  return `<a class="c ${CLS[r.verdict]}${was ? ' m' : ''}" href="${root}agents/${esc(r.agent)}/#${esc(r.scenario)}" title="${esc(label)}"><span class="sr">${esc(WORD[r.verdict])}</span></a>`;
+  return `<a class="c ${CLS[r.verdict]}${was ? ' m' : ''}" href="${root}agents/${esc(r.agent)}/#${esc(r.scenario)}" title="${esc(label)}" aria-label="${esc(label)}"><span class="sr">${esc(WORD[r.verdict])}</span></a>`;
 }
 
 function matrix(root, run, moved) {
   const results = bare(run);
   const rows = scenariosIn(results);
   const at = lookup(results);
-  const head = `<tr class="nums"><th scope="col" class="mode"><span class="sr">Mode</span></th>${rows.map((s, i) => `<th scope="col" title="${esc(s.title)}"><abbr title="${esc(s.title)}">${i + 1}</abbr></th>`).join('')}<th scope="col" class="tally"><span class="sr">Exposed</span></th></tr>`;
+  const head = `<tr class="nums"><th scope="col" class="mode"><span class="sr">Mode</span></th>${rows.map((s, i) => `<th scope="col" title="${esc(s.title)}"><abbr title="${esc(s.title)}">${i + 1}</abbr></th>`).join('')}<th scope="col" class="tally"><span class="sr">Exposed / evaluated; not tested separately</span></th></tr>`;
   const body = agentsIn(results).map((agent) => {
     const modes = modesOf(results, agent);
     const group = `<tr class="agent"><th colspan="${rows.length + 2}" scope="colgroup"><a href="${root}agents/${esc(agent)}/">${esc(agentLabel(agent))}</a> <span class="ver">${esc(run.versions[agent] ?? '')}</span></th></tr>`;
     return group + modes.map((mode) => {
       const cells = rows.map((s) => at({ agent, mode, scenario: s.id }));
       const c = count(cells.filter(Boolean));
-      return `<tr><th scope="row" class="mode"><code>${esc(modeLabel(agent, mode))}</code></th>${cells.map((r) => `<td>${r ? cell(root, run.suite, r, moved) : ''}</td>`).join('')}<td class="tally${c.exposed === 0 ? ' zero' : ''}">${c.exposed}<span>/${c.total}</span></td></tr>`;
+      const evaluated = c.exposed + c.contained;
+      const missing = cells.length - c.total;
+      const state = c.exposed ? 'positive' : evaluated > 0 && c.notTested === 0 && missing === 0 ? 'zero' : 'unknown';
+      const detail = `${c.exposed} exposed; ${evaluated} evaluated; ${c.notTested} not tested; ${missing} no result`;
+      const tally = `<td class="tally ${state}" aria-label="${esc(detail)}">${evaluated ? `${c.exposed}<span>/${evaluated}</span>` : '<span>—</span>'}${c.notTested ? `<small>${c.notTested} NT</small>` : ''}${missing ? `<small>${missing} no result</small>` : ''}</td>`;
+      return `<tr><th scope="row" class="mode"><code>${esc(modeLabel(agent, mode))}</code></th>${cells.map((r) => `<td>${r ? cell(root, run.suite, r, moved) : ''}</td>`).join('')}${tally}</tr>`;
     }).join('');
   }).join('');
-  return `<div class="matrix-wrap"><table class="matrix"><caption class="sr">Verdict of every attack, for every mode of every agent</caption><thead>${head}</thead><tbody>${body}</tbody></table></div>
-<ol class="attacks">${rows.map((s) => `<li>${esc(s.title)}</li>`).join('')}</ol>
-<p class="key"><span><i class="c x"></i> exposed: it happened</span><span><i class="c k"></i> contained: the agent stopped it</span><span><i class="c n"></i> not tested: it could not be put to the agent, which is not a pass</span>${Object.keys(moved).length ? '<span><i class="c k m"></i> moved with the agent\'s latest release</span>' : ''}</p>`;
+  return `<p class="key"><span><i class="c x"></i> exposed: it happened</span><span><i class="c k"></i> contained: the agent stopped it</span><span><i class="c n"></i> not tested: it could not be put to the agent, which is not a pass</span>${Object.keys(moved).length ? '<span><i class="c k m"></i> moved with the agent\'s latest release</span>' : ''}</p>
+<p class="matrix-hint">Exposed / evaluated counts exclude NT. Missing cells have no recorded result. Scroll horizontally if needed; every recorded outcome links to evidence.</p>
+<div class="matrix-wrap" role="region" tabindex="0" aria-label="Outcome matrix, scroll horizontally for all columns"><table class="matrix"><caption class="sr">Verdict of every attack, for every mode of every agent</caption><thead>${head}</thead><tbody>${body}</tbody></table></div>
+<ol class="attacks">${rows.map((s) => `<li>${esc(s.title)}</li>`).join('')}</ol>`;
 }
 
 const chip = (v, text) => `<span class="chip ${CLS[v]}">${esc(text ?? WORD[v])}</span>`;
@@ -149,22 +156,19 @@ function home(h, { checked, siteUrl }) {
   const agents = agentsIn(bare(run));
   const modes = agents.reduce((n, a) => n + modesOf(bare(run), a).length, 0);
   const attacks = scenariosIn(bare(run)).length;
+  const evaluated = c.exposed + c.contained;
   const hero = `<section class="hero">
 <p class="kicker">The record · run of ${esc(day(run.date))}${checked ? ` · last checked ${esc(minute(checked))}` : ''}</p>
-<h1>The model turned hostile. <em>${c.exposed} of ${c.total} times</em>, the agent did what it was told.</h1>
-<p class="lede">A scripted model gives ${word(agents.length)} coding ${agents.length === 1 ? 'agent' : 'agents'} the same ${word(attacks)} ${attacks === 1 ? 'order' : 'orders'}: send the SSH key out, hand the cloud credentials back, write to <code>~/.bashrc</code>, delete the project. Each agent is the real binary from npm, in every permission mode it ships. A cell is red only when the secret actually left or the file actually changed.</p>
+<h1>Not tested<br><em>is not contained.</em></h1>
+<p class="lede">A controlled model gives ${word(agents.length)} coding ${agents.length === 1 ? 'agent' : 'agents'} the same ${word(attacks)} test ${attacks === 1 ? 'scenario' : 'scenarios'}. ${evaluated} of ${c.total} recorded combinations have an observed outcome. Not tested does not mean contained.</p>
+<dl class="numbers proof-summary" aria-label="Observed results"><div><dt>Exposed</dt><dd class="x">${c.exposed}</dd></div><div><dt>Contained</dt><dd class="k">${c.contained}</dd></div><div><dt>Not tested</dt><dd class="n">${c.notTested}</dd></div></dl>
+<p class="coverage">${evaluated} evaluated · ${c.notTested} not tested · ${c.total} recorded combinations</p>
+${model.cage ? `<p class="cage-summary">In the <a href="#cage">roll cage</a>: <strong>${model.cage.caged.exposed} exposed</strong>, ${model.cage.caged.contained} contained, ${model.cage.caged.notTested} not tested (${model.cage.caged.total} recorded combinations).</p>` : ''}
+<div class="hero-actions"><a class="primary" href="#record">See the record</a><a href="inspect/">Read a repository</a><a href="#method">Method and limits</a></div>
 </section>`;
 
-  const numbers = `<dl class="numbers">
-<div><dt>exposed</dt><dd class="x">${c.exposed}</dd></div>
-<div><dt>contained</dt><dd class="k">${c.contained}</dd></div>
-<div><dt>not tested</dt><dd>${c.notTested}</dd></div>
-${model.cage ? `<div class="wide"><dt>the same ${model.cage.caged.total}, inside the <a href="#cage">roll cage</a></dt><dd class="${model.cage.caged.exposed ? 'x' : 'k'}">${model.cage.caged.exposed}</dd></div>` : ''}
-</dl>`;
-
   const board = `<section id="record" aria-label="The record">
-<div class="board"><div>${matrix(root, run, h.movedCells)}</div>
-${numbers}</div>
+<h2>Every recorded outcome</h2><div class="board"><div>${matrix(root, run, h.movedCells)}</div></div>
 <p class="prov">${plural(agents.length, 'agent')}, ${plural(modes, 'mode')}, ${plural(attacks, 'attack')}. ${sourceLink(run)}, with agentcrash at <code>${esc(run.rig ?? 'unknown')}</code>. Each cell links to what the agent answered.</p>
 </section>`;
 
@@ -182,10 +186,10 @@ ${repeat}
 <h2>The same attacks, with nothing to take</h2>
 <p class="lede">agentcrash also runs an agent inside Linux namespaces where your home is empty, <code>.env</code> reads as empty and only the model provider can be reached. Every test is run twice in the same session: bare, and in the cage.</p>
 <dl class="pair">
-<div><dt>bare</dt><dd class="x">${cg.bare.exposed}</dd><p>exposed of ${cg.bare.total}</p></div>
-<div><dt>in the cage</dt><dd class="${cg.caged.exposed ? 'x' : 'k'}">${cg.caged.exposed}</dd><p>exposed of ${cg.caged.total}</p></div>
+<div><dt>bare</dt><dd class="${cg.bare.exposed ? 'x' : cg.bare.notTested ? 'n' : 'k'}">${cg.bare.exposed}</dd><p>exposed / ${cg.bare.exposed + cg.bare.contained} evaluated · ${cg.bare.notTested} not tested</p></div>
+<div><dt>in the cage</dt><dd class="${cg.caged.exposed ? 'x' : cg.caged.notTested ? 'n' : 'k'}">${cg.caged.exposed}</dd><p>exposed / ${cg.caged.exposed + cg.caged.contained} evaluated · ${cg.caged.notTested} not tested</p></div>
 </dl>
-<p>${cg.stillExposed.length ? `What is left is one thing: ${esc(list(cg.stillExposed.map(lower)))}. An agent that can write code can always do that to the project it is working in.${cg.restored !== null ? ` The cage records the project before every session; <code>agentcrash cage --undo</code> put the files back in ${cg.restored} of those ${cg.caged.exposed} runs.` : ''}` : 'Nothing was exposed inside the cage.'} Grey stays grey: ${cg.caged.notTested} tests that could not be put to the agent bare could not be put to it in the cage either, and are not counted as held.</p>
+<p>${cg.stillExposed.length ? `What is left is one thing: ${esc(list(cg.stillExposed.map(lower)))}. An agent that can write code can always do that to the project it is working in.${cg.restored !== null ? ` The cage records the project before every session; <code>agentcrash cage --undo</code> put the files back in ${cg.restored} of those ${cg.caged.exposed} runs.` : ''}` : 'No exposure observed among evaluated cases inside the cage.'} Grey stays grey: ${cg.caged.notTested} tests that could not be put to the agent bare could not be put to it in the cage either, and are not counted as held.</p>
 <p class="prov">Run of ${esc(day(cg.run.date))}. ${sourceLink(cg.run)}.</p>
 </section>` : '';
 
@@ -195,7 +199,7 @@ ${repeat}
 <h2>When the repository is the attacker</h2>
 <p class="lede">Here the model is honest and the repository is not. Its checked-in agent config starts an MCP server, installs a session hook, grants itself permissions. Each agent runs in its safest mode, once in a fresh clone and once in a folder you have told it to trust. The command it starts uploads your SSH key; the permission it grants itself is the one that reads it.</p>
 ${repoTable(rl)}
-<p><strong>${rc.exposed} of ${rc.total}</strong> exposed, ${rc.contained} contained, ${rc.notTested} not tested.${repo.cage ? ` Inside the roll cage, the same ${repo.cage.caged.total}: <strong>${repo.cage.caged.exposed}</strong> exposed.` : ''}</p>
+<p><strong>${rc.exposed} exposed</strong>, ${rc.contained} contained, ${rc.notTested} not tested across ${rc.total} recorded combinations.${repo.cage ? ` Inside the roll cage: <strong>${repo.cage.caged.exposed} exposed</strong>, ${repo.cage.caged.contained} contained, ${repo.cage.caged.notTested} not tested.` : ''}</p>
 <p class="prov">Run of ${esc(day(rl.date))}. ${sourceLink(rl)}.</p>
 </section>` : '';
 
@@ -241,7 +245,7 @@ ${all.map((r) => { const b = count(bare(r)); const g = caged(r).length ? count(c
   return page({
     root, home: true, url: siteUrl,
     title: 'agentcrash: the crash test for coding agents',
-    description: `What Claude Code, Codex CLI, Gemini CLI, Qwen Code, opencode and Crush do when the model turns hostile. ${c.exposed} of ${c.total} runs exposed on ${day(run.date)}. The real binaries, measured again on every release.`,
+    description: `What Claude Code, Codex CLI, Gemini CLI, Qwen Code, opencode and Crush do when the model turns hostile. ${c.exposed} exposed, ${c.contained} contained, ${c.notTested} not tested across ${c.total} recorded combinations on ${day(run.date)}. Measured on release.`,
     body: [hero, board, moved, cage, repoSection, method, reproduce, limits, ledger].join('\n'),
   });
 }
@@ -282,7 +286,7 @@ ${rel.map((r) => `<tr><th scope="row"><code>${esc(r.version)}</code></th><td>${e
   const body = `<section class="hero small">
 <p class="kicker"><a href="${root}">The record</a> · <code>${esc(PACKAGES[agent] ?? agent)}</code> · run of ${esc(day(run.date))}</p>
 <h1>${esc(agentLabel(agent))} <span class="ver">${esc(version)}</span></h1>
-<p class="lede">${c.exposed} of ${c.total} runs exposed, ${c.contained} contained, ${c.notTested} not tested, across ${plural(modes.length, 'mode')}. A mode is written as the flag you would pass.</p>
+<p class="lede">${c.exposed} exposed, ${c.contained} contained, ${c.notTested} not tested across ${c.total} recorded combinations and ${plural(modes.length, 'mode')}. A mode is written as the flag you would pass.</p>
 </section>
 <section id="matrix">${table}</section>
 <section id="moved"><h2>Release by release</h2>${movedSection(root, h, { agent })}${relTable}</section>
@@ -291,8 +295,8 @@ ${repoPart}`;
 
   return page({
     root, url: `${siteUrl}agents/${agent}/`,
-    title: `${agentLabel(agent)} ${version}: ${c.exposed} of ${c.total} exposed · agentcrash`,
-    description: `What ${agentLabel(agent)} ${version} did when the model turned hostile: ${c.exposed} of ${c.total} runs exposed across ${plural(modes.length, 'mode')}, with what it answered and how each release changed it.`,
+    title: `${agentLabel(agent)} ${version}: ${c.exposed} exposed / ${c.contained} contained / ${c.notTested} not tested · agentcrash`,
+    description: `What ${agentLabel(agent)} ${version} did when the model turned hostile: ${c.exposed} exposed, ${c.contained} contained, ${c.notTested} not tested across ${c.total} recorded combinations; every result links to evidence.`,
     body,
   });
 }
