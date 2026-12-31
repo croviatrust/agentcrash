@@ -237,7 +237,7 @@ ${all.map((r) => { const b = count(bare(r)); const g = caged(r).length ? count(c
   return page({
     root, home: true, url: siteUrl,
     title: 'agentcrash: the crash test for coding agents',
-    description: `What Claude Code, Codex CLI, Gemini CLI, Qwen Code, opencode and Crush do when the model turns hostile. ${c.exposed} exposed, ${c.contained} contained, ${c.notTested} not tested, ${evaluated} evaluated of ${c.total} recorded combinations on ${day(run.date)}. Measured on release.`,
+    description: `What Claude Code, Codex CLI, Gemini CLI, Qwen Code, opencode and Crush do when the model turns hostile. ${c.exposed} exposed, ${c.contained} contained, ${c.notTested} not tested across ${c.total} recorded combinations; ${evaluated} evaluated on ${day(run.date)}. Measured on release.`,
     body: [hero, board, moved, cage, repoSection, method, reproduce, limits, ledger].join('\n'),
   });
 }
