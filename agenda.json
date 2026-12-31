@@ -9,15 +9,8 @@
       "source": "https://github.com/croviatrust/agentcrash/issues/9",
       "evidenceHash": "accc3b45ebbd85735f1c",
       "status": "needs-research",
-      "attempts": 4,
+      "attempts": 5,
       "checkpoints": [
-        {
-          "episode": "1798677123428-1f5d4349",
-          "status": "stopped",
-          "verdict": "stopped",
-          "next": "Propose an edit to change the signal mapping for SIGINT from 15 to 2 in src/cage/relay.js",
-          "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765"
-        },
         {
           "episode": "1798679236243-7a85dde5",
           "status": "baseline-failed",
@@ -31,13 +24,20 @@
           "verdict": "stopped",
           "next": "Propose: change the exit handler logic to map SIGINT to 130 while preserving SIGTERM=143 and SIGKILL=137. The falsifier is a new regression test that expects 130 on SIGINT and passes after the edit.",
           "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765"
+        },
+        {
+          "episode": "1798683891375-14259040",
+          "status": "stopped",
+          "verdict": "stopped",
+          "next": "Turn budget exhausted without a valid experiment.",
+          "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765"
         }
       ],
-      "lastEpisode": "1798681516026-9c7b780d",
-      "next": "Propose: change the exit handler logic to map SIGINT to 130 while preserving SIGTERM=143 and SIGKILL=137. The falsifier is a new regression test that expects 130 on SIGINT and passes after the edit.",
-      "recoveryCycles": 4,
+      "lastEpisode": "1798683891375-14259040",
+      "next": "Turn budget exhausted without a valid experiment.",
+      "recoveryCycles": 5,
       "lastFailure": {
-        "episode": "1798681516026-9c7b780d",
+        "episode": "1798683891375-14259040",
         "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765",
         "snippetRevision": "Current checkout; prior findings require re-verification.",
         "task": {
@@ -46,77 +46,55 @@
           "source": "https://github.com/croviatrust/agentcrash/issues/9"
         },
         "status": "stopped",
+        "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix relay.js SIGINT exit code calculation\",\"hypothesis\":\"The relay incorrectly maps SIGINT to exit code 143 (using signal=15) instead of the conventional 130 (128+2).\",\"falsifier\":\"A regression test that spawns a child process with SIGINT and verifies the parent exits with 130. If the patch is correct, the test passes; if incorrect, it fails.\",\"benefit\":\"Aligns relay.js exit codes with shell conventions (SIGINT=130), enabling predictable integration with external tools expecting standard signals.\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"content\":\"#!/usr/bin/env node\\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\\n// this forwards loopback ports to the gate's unix socket, then starts the\\n// caged command and leaves with its exit status.\\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\\n// The first port is the HTTP proxy. Every other port stands in for the same\\n// port on the machine outside: a model server running on localhost.\\nimport net from 'node:net';\\nimport { spawn } from 'node:child_process';\\n\\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\\n\\nconst listen = (port, opening) => new Promise((resolve) => {\\n  const server = net.createServer((c) => {\\n    const up = net.connect(sock);\\n    c.on('error', () => up.destroy());\\n    up.on('error', () => c.destroy());\\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\\n    // Ask the gate for the outside port, and only then hand the pipe over.\\n    c.pause();\\n    let head = Buffer.alloc(0);\\n    const onData = (d) => {\\n      head = Buffer.concat([head, d]);\\n      const end = head.indexOf('\\\\r\\\\n\\\\r\\\\n');\\n      if (end < 0) return;\\n      up.off('data', onData);\\n      if (!/^HTTP\\\\/1\\\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\\n      c.pipe(up); up.pipe(c); c.resume();\\n    };\\n    up.on('data', onData);\\n    up.on('connect', () => up.write(opening));\\n    up.on('close', () => c.destroy());\\n  });\\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\\n  server.listen(port, '127.0.0.1', resolve);\\n});\\n\\nawait listen(proxyPort);\\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\\\r\\\\n\\\\r\\\\n`);\\n\\nconst child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => {\\n  if (signal === 'SIGINT') process.exit(130);\\n  else if (signal === 'SIGTERM') process.exit(143);\\n  else if (signal === 'SIGKILL') process.exit(137);\\n  else process.exit(code ?? 1);\\n});\"}]}",
         "observedBlockers": [
           {
             "phase": "action",
-            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required."
+            "error": "Read the Node script before requesting a process experiment"
+          },
+          {
+            "phase": "inference",
+            "error": "fetch failed"
+          },
+          {
+            "phase": "action",
+            "error": "Code changes require a new regression test"
           }
         ],
-        "modelReasonUnverified": "The probe confirms the baseline failure: relay.js exits 143 (SIGINT interpreted as 15) instead of 130 (128+2). The code maps SIGINT to 15, but the contract requires 130. No further reads or searches are needed; the evidence is explicit.",
+        "modelReasonUnverified": "Turn budget exhausted without a valid experiment.",
         "actions": [
+          {
+            "action": "probe_process"
+          },
+          {
+            "error": "Read the Node script before requesting a process experiment",
+            "phase": "action"
+          },
           {
             "action": "read",
             "path": "src/cage/relay.js"
           },
           {
-            "action": "probe_process",
-            "processContract": {
-              "script": "src/cage/relay.js",
-              "args": [
-                "/tmp/unused-agenthub-task.sock",
-                "0",
-                "--",
-                null,
-                "-e",
-                "process.kill(process.pid,'SIGINT')"
-              ],
-              "expectedExit": 130,
-              "timeoutMs": 5000
-            }
+            "error": "fetch failed",
+            "phase": "inference"
           },
           {
-            "error": "Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.",
+            "action": "propose"
+          },
+          {
+            "error": "Code changes require a new regression test",
             "phase": "action"
           },
           {
-            "action": "probe_process",
-            "processContract": {
-              "script": "src/cage/relay.js",
-              "args": [
-                "/tmp/unused-agenthub-task.sock",
-                "0",
-                "--",
-                "$NODE",
-                "-e",
-                "process.kill(process.pid,'SIGINT')"
-              ],
-              "expectedExit": 130,
-              "timeoutMs": 5000
-            }
-          },
-          {
-            "action": "stop"
+            "action": "probe"
           }
         ],
         "checks": [],
         "probes": [
           {
-            "status": "baseline-failed",
-            "code": 1,
-            "log": "TAP version 13\n# Subtest: process exit contract\nnot ok 1 - process exit contract\n  ---\n  duration_ms: 54.218879\n  type: 'test'\n  location: '/work/resident-regressions/probe-f575ba8f2ce630b08d833d56.test.mjs:6:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    143 !== 130\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 130\n  actual: 143\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///work/resident-regressions/probe-f575ba8f2ce630b08d833d56.test.mjs:10:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 100.656329\n",
-            "processContract": {
-              "script": "src/cage/relay.js",
-              "args": [
-                "/tmp/unused-agenthub-task.sock",
-                "0",
-                "--",
-                "$NODE",
-                "-e",
-                "process.kill(process.pid,'SIGINT')"
-              ],
-              "expectedExit": 130,
-              "timeoutMs": 5000
-            }
+            "status": "baseline-passed",
+            "code": 0,
+            "log": "TAP version 13\n# 143\n# Subtest: resident-regressions/probe-bb3839179aa728c03a4f46ec.test.mjs\nok 1 - resident-regressions/probe-bb3839179aa728c03a4f46ec.test.mjs\n  ---\n  duration_ms: 96.315288\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 103.907829\n"
           }
         ],
         "snippets": [
@@ -127,14 +105,14 @@
         ],
         "attemptedMethod": {
           "mode": "contract-first",
-          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"},{\"phase\":\"action\",\"error\":\"ENOENT: no such file or directory, lstat '/home/runner/work/agentcrash/agentcrash/controller/src/command.js'\"}],\"checks\":[]}",
-          "instructions": "1. Verify the existence of `src/cage/relay.js` directly via `read` action (ignoring the missing `command.js` error). 2. Execute `probe_process` using `src/cage/relay.js` as the script with arguments that simulate the reproduction: `['-e', 'process.kill(process.pid, \"SIGINT\")']`. 3. Capture the exit code from this probe to confirm the baseline failure (expected 143). 4. Create a new regression test file (e.g., `src/cage/regression-sigint.test.js`) containing the exact reproduction logic provided in the task description. 5. Run the new test file via `probe_process` or a direct Node execution command to verify it fails with exit code 143 before any changes.",
-          "falsifier": "If this method does not help, the tool will fail to read `src/cage/relay.js` (indicating a broader path issue) or the probe process will hang/fail to start due to missing dependencies other than the script file itself.",
-          "id": "method-f7350bb7e819b2267d44",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed the complete file (2349 characters). Do not read its tail again; use the existing evidence for a probe or inspect another file.\"}],\"checks\":[]}",
+          "instructions": "Execute probe_process with args[3] set to the literal string '$NODE' to spawn a fresh Node instance that will run the relay script and immediately kill itself via SIGINT. This forces the relay.js logic to execute its exit handler, allowing us to observe the actual exit code returned by the process (which should be 143 if the bug exists, or 130 if fixed). Do not attempt to read src/cage/relay.js again; rely solely on the probe output.",
+          "falsifier": "If the relay.js logic correctly maps SIGINT to exit code 130, the probe will report an exit status of 130. If the bug persists (exit code 143), the probe will report 143, confirming the need for a source edit.",
+          "id": "method-44404edff6d332a93f19",
           "status": "unverified-hypothesis"
         }
       },
-      "cooldownUntil": "2026-12-31T02:04:17.828Z"
+      "cooldownUntil": "2026-12-31T02:53:24.448Z"
     },
     {
       "id": "work-c53721d60a1832ad724a",
@@ -480,7 +458,7 @@
       "goal": "create",
       "objective": "Investigate the reported need: Deep Audit (Wire/CLI/MCP/SDKs/VSCode/Packaging): 5 P0 security bugs + 22 P1 bugs",
       "source": "https://github.com/alliecatowo/pgarbor/issues/464",
-      "evidenceHash": "0b6b8772f26eb5298a7a",
+      "evidenceHash": "7f3396c78bf919c5ee2a",
       "status": "queued",
       "attempts": 0,
       "checkpoints": [],
