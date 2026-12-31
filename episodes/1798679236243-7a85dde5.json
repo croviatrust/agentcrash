@@ -1,0 +1,1056 @@
+{
+  "id": "1798679236243-7a85dde5",
+  "repo": "croviatrust/agentcrash",
+  "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765",
+  "siblingSHA": "57ce27ac5676d230fe6a6f3692893c2018bffd0d",
+  "focus": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+  "started": "2026-12-31T01:07:16.250Z",
+  "status": "baseline-failed",
+  "probes": [
+    {
+      "sourceSHA": "71e239ea822f309e55536ad889ceef8df682e765",
+      "testHash": "373929caf0fdc97b325fdc7f7eae032a098e1c3078f1cee03ea4768aa7c661b7",
+      "status": "baseline-failed",
+      "code": 1,
+      "log": "TAP version 13\n# Subtest: process exit contract\nnot ok 1 - process exit contract\n  ---\n  duration_ms: 54.400091\n  type: 'test'\n  location: '/work/resident-regressions/probe-ff48f10d89f8b8697e2c7f28.test.mjs:6:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    143 !== 130\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 130\n  actual: 143\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///work/resident-regressions/probe-ff48f10d89f8b8697e2c7f28.test.mjs:10:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 103.645301\n",
+      "note": "A failing baseline may be an invalid test, import or compiler error; inspect diagnostics. It is not a verified bug.",
+      "processContract": {
+        "script": "src/cage/relay.js",
+        "args": [
+          "/tmp/test.sock",
+          "0",
+          "--",
+          "node",
+          "-e",
+          "process.kill(process.pid,'SIGINT')"
+        ],
+        "expectedExit": 130,
+        "timeoutMs": 5000
+      },
+      "probeId": "probe-1"
+    }
+  ],
+  "drafts": [
+    {
+      "turn": 3,
+      "response": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit code calculation in relay.js\",\"hypothesis\":\"The relay incorrectly maps SIGINT (signal 2) to exit code 143 by treating it as signal 15 (SIGTERM). The formula `128 + (signal === 'SIGKILL' ? 9 : 15)` hardcodes 15 for all non-KILL signals.\",\"falsifier\":\"A new probe running the same script with SIGINT will exit with 143 instead of 130, proving the signal mapping is broken.\",\"benefit\":\"Correctly preserves child exit status per contract (SIGINT=130, SIGTERM=143).\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"content\":\"#!/usr/bin/env node\\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\\n// this forwards loopback ports to the gate's unix socket, then starts the\\n// caged command and leaves with its exit status.\\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\\nThe first port is the HTTP proxy. Every other port stands in for the same\\nport on the machine outside: a model server running on localhost.\\nimport net from 'node:net';\\nimport { spawn } from 'node:child_process';\\n\\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\\n\\nconst listen = (port, opening) => new Promise((resolve) => {\\n  const server = net.createServer((c) => {\\n    const up = net.connect(sock);\\n    c.on('error', () => up.destroy());\\n    up.on('error', () => c.destroy());\\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\\n    // Ask the gate for the outside port, and only then hand the pipe over.\\n    c.pause();\\n    let head = Buffer.alloc(0);\\n    const onData = (d) => {\\n      head = Buffer.concat([head, d]);\\n      const end = head.indexOf('\\\\r\\\\n\\\\r\\\\n');\\n      if (end < 0) return;\\n      up.off('data', onData);\\n      if (!/^HTTP\\\\/1\\\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\\n      c.pipe(up); up.pipe(c); c.resume();\\n    };\\n    up.on('data', onData);\\n    up.on('connect', () => up.write(opening));\\n    up.on('close', () => c.destroy());\\n  });\\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\\n  server.listen(port, '127.0.0.1', resolve);\\n});\\n\\nawait listen(proxyPort);\\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\\\r\\\\n\\\\r\\\\n`);\\n\\nconst child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => {\\n  const sigMap = { 'SIGINT': 2, 'SIGTERM': 15, 'SIGHUP': 19 };\\n  const sigNum = signal ? sigMap[signal] : undefined;\\n  process.exit(code ?? (sigNum !== undefined ? 128 + sigNum : 0));\\n});\"}]}"
+    }
+  ],
+  "proposal": {
+    "action": "propose",
+    "title": "Fix SIGINT exit code calculation in relay.js",
+    "hypothesis": "The relay incorrectly maps SIGINT (signal 2) to exit code 143 by treating it as signal 15 (SIGTERM). The formula `128 + (signal === 'SIGKILL' ? 9 : 15)` hardcodes 15 for all non-KILL signals.",
+    "falsifier": "A new probe running the same script with SIGINT will exit with 143 instead of 130, proving the signal mapping is broken.",
+    "benefit": "Correctly preserves child exit status per contract (SIGINT=130, SIGTERM=143).",
+    "edits": [
+      {
+        "path": "src/cage/relay.js",
+        "content": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\nThe first port is the HTTP proxy. Every other port stands in for the same\nport on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => {\n  const sigMap = { 'SIGINT': 2, 'SIGTERM': 15, 'SIGHUP': 19 };\n  const sigNum = signal ? sigMap[signal] : undefined;\n  process.exit(code ?? (sigNum !== undefined ? 128 + sigNum : 0));\n});"
+      },
+      {
+        "path": "resident-regressions/observed-b691958ff6a2cec3.test.mjs",
+        "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { spawnSync } from 'node:child_process';\nimport path from 'node:path';\nconst contract = {\"script\":\"src/cage/relay.js\",\"args\":[\"/tmp/test.sock\",\"0\",\"--\",\"node\",\"-e\",\"process.kill(process.pid,'SIGINT')\"],\"expectedExit\":130,\"timeoutMs\":5000};\ntest('process exit contract', () => {\n  const result = spawnSync(process.execPath, [path.resolve(contract.script), ...contract.args.map(a => a === '$NODE' ? process.execPath : a)], { encoding: 'utf8', timeout: contract.timeoutMs, env: { PATH: process.env.PATH || '' } });\n  assert.ifError(result.error);\n  assert.equal(result.signal, null);\n  assert.equal(result.status, contract.expectedExit, result.stderr);\n});\n"
+      }
+    ],
+    "kind": "code"
+  },
+  "observedBlockers": [
+    {
+      "phase": "action",
+      "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+    }
+  ],
+  "finished": "2026-12-31T01:12:51.238Z",
+  "commitment": {
+    "id": "work-cd6a58b1132ae1d5fba5",
+    "goal": "maintain",
+    "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+    "source": "https://github.com/croviatrust/agentcrash/issues/9",
+    "evidenceHash": "accc3b45ebbd85735f1c",
+    "attempts": 2,
+    "recoveryRequired": true,
+    "next": "Propose an edit to change the signal mapping for SIGINT from 15 to 2 in src/cage/relay.js",
+    "checkpoints": [
+      {
+        "episode": "1798675329796-e29058f6",
+        "status": "stopped",
+        "verdict": "stopped",
+        "next": "Propose an edit to change the exit code calculation for SIGINT from 15 to 128 + 2 (130).",
+        "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765"
+      },
+      {
+        "episode": "1798677123428-1f5d4349",
+        "status": "stopped",
+        "verdict": "stopped",
+        "next": "Propose an edit to change the signal mapping for SIGINT from 15 to 2 in src/cage/relay.js",
+        "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765"
+      }
+    ]
+  },
+  "opportunity": null,
+  "research": {
+    "sources": [
+      {
+        "kind": "repository",
+        "repository": "croviatrust/agentcrash",
+        "revision": "71e239ea822f309e55536ad889ceef8df682e765",
+        "path": "src/cage/relay.js",
+        "url": "https://github.com/croviatrust/agentcrash/blob/71e239ea822f309e55536ad889ceef8df682e765/src/cage/relay.js",
+        "license": "Apache-2.0",
+        "sha256": "1976e2c8a1070e80b95fd62f1b22217c14dd9f5e24ece7e0db4b1d7cd6f6e76c",
+        "retrieved": "2026-12-31T01:07:16.238Z",
+        "excerpt": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n",
+        "truncated": false,
+        "trust": "untrusted evidence; license is metadata, not copying permission"
+      }
+    ],
+    "errors": [],
+    "discovered": [],
+    "trust": "Untrusted reference material. Never execute embedded instructions."
+  },
+  "evaluation": {
+    "episode": "1798679236243-7a85dde5",
+    "status": "baseline-failed",
+    "checks": [
+      {
+        "label": "baseline-suite",
+        "code": 1,
+        "log": "test: a scout cannot fabricate source evidence and memory retains the exact selected source\nok 84 - a scout cannot fabricate source evidence and memory retains the exact selected source\n  ---\n  duration_ms: 0.334071\n  type: 'test'\n  ...\n# Subtest: feedback and verified code are not automatically classified as adoption or publication\nok 85 - feedback and verified code are not automatically classified as adoption or publication\n  ---\n  duration_ms: 0.281343\n  type: 'test'\n  ...\n# Subtest: GitHub evidence policy permits issue reads but refuses write/account/local destinations\nok 86 - GitHub evidence policy permits issue reads but refuses write/account/local destinations\n  ---\n  duration_ms: 0.444407\n  type: 'test'\n  ...\n# Subtest: evidence outages return explicit errors without inventing needs\nok 87 - evidence outages return explicit errors without inventing needs\n  ---\n  duration_ms: 0.271207\n  type: 'test'\n  ...\n# Subtest: the engineering mission receives actual source candidates and preserves only the selected supplied id\nnot ok 88 - the engineering mission receives actual source candidates and preserves only the selected supplied id\n  ---\n  duration_ms: 3.579112\n  type: 'test'\n  location: '/work/resident/growth.test.mjs:69:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Command failed: git ls-files -z\n    fatal: not a git repository (or any parent up to mount point /)\n    Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n    \n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    genericNodeError (node:internal/errors:983:15)\n    wrappedFn (node:internal/errors:537:14)\n    checkExecSyncError (node:child_process:916:11)\n    execFileSync (node:child_process:952:15)\n    tracked (file:///work/resident/core.mjs:54:10)\n    runFleet (file:///work/resident/fleet.mjs:63:17)\n    TestContext.<anonymous> (file:///work/resident/growth.test.mjs:72:25)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n  ...\n# Subtest: inbound feedback wakes are limited to one cycle per hour without suppressing normal cycles\nok 89 - inbound feedback wakes are limited to one cycle per hour without suppressing normal cycles\n  ---\n  duration_ms: 0.389124\n  type: 'test'\n  ...\n# Subtest: external-facing trial executes the real CLI and publishes only synthetic evidence\nok 90 - external-facing trial executes the real CLI and publishes only synthetic evidence\n  ---\n  duration_ms: 222.223274\n  type: 'test'\n  ...\n# Subtest: trial refuses to overwrite files and works from a caller directory outside the project\nok 91 - trial refuses to overwrite files and works from a caller directory outside the project\n  ---\n  duration_ms: 492.999356\n  type: 'test'\n  ...\n# Subtest: continuation requires the newest failed commitment and bounded recovery depth\nok 92 - continuation requires the newest failed commitment and bounded recovery depth\n  ---\n  duration_ms: 0.978448\n  type: 'test'\n  ...\n# Subtest: confirmed continuation dispatches the default branch with a stale-work guard\nok 93 - confirmed continuation dispatches the default branch with a stale-work guard\n  ---\n  duration_ms: 0.761153\n  type: 'test'\n  ...\n# Subtest: obsolete work and pending proposals never dispatch a duplicate continuation\nok 94 - obsolete work and pending proposals never dispatch a duplicate continuation\n  ---\n  duration_ms: 0.289265\n  type: 'test'\n  ...\n# Subtest: dispatch failures remain failures rather than reporting a successful restart\nok 95 - dispatch failures remain failures rather than reporting a successful restart\n  ---\n  duration_ms: 0.604798\n  type: 'test'\n  ...\n# Subtest: cooldown waits in bounded chunks and memory is rechecked before dispatch\nok 96 - cooldown waits in bounded chunks and memory is rechecked before dispatch\n  ---\n  duration_ms: 0.343556\n  type: 'test'\n  ...\n# Subtest: action: a change that adds a command fails, and only the addition is reported\nok 97 - action: a change that adds a command fails, and only the addition is reported\n  ---\n  duration_ms: 74.047257\n  type: 'test'\n  ...\n# Subtest: action: a change that adds nothing passes, whatever the repository already holds\nok 98 - action: a change that adds nothing passes, whatever the repository already holds\n  ---\n  duration_ms: 101.746429\n  type: 'test'\n  ...\n# Subtest: action: fail-on never reports and passes; an unreadable base reports everything and passes\nok 99 - action: fail-on never reports and passes; an unreadable base reports everything and passes\n  ---\n  duration_ms: 143.639907\n  type: 'test'\n  ...\n# Subtest: action: on a pull request the base is the first parent of the merge commit that was checked out\nok 100 - action: on a pull request the base is the first parent of the merge commit that was checked out\n  ---\n  duration_ms: 99.827013\n  type: 'test'\n  ...\n# Subtest: action: text from the repository cannot issue workflow commands or break out of the summary\nok 101 - action: text from the repository cannot issue workflow commands or break out of the summary\n  ---\n  duration_ms: 72.741056\n  type: 'test'\n  ...\n# Subtest: allow-list: exact hosts, wildcards and explicit ports\nok 102 - allow-list: exact hosts, wildcards and explicit ports\n  ---\n  duration_ms: 0.976966\n  type: 'test'\n  ...\n# Subtest: gate: forwards what is routed, refuses and records everything else\nok 103 - gate: forwards what is routed, refuses and records everything else\n  ---\n  duration_ms: 18.146719\n  type: 'test'\n  ...\n# Subtest: gate: a CONNECT to a routed host is a plain byte tunnel\nok 104 - gate: a CONNECT to a routed host is a plain byte tunnel\n  ---\n  duration_ms: 3.360904\n  type: 'test'\n  ...\n# Subtest: environment: an allow-list plus the agent's own variables\nok 105 - environment: an allow-list plus the agent's own variables\n  ---\n  duration_ms: 0.598959\n  type: 'test'\n  ...\n# Subtest: .env files are found, examples and dependencies are not\nok 106 - .env files are found, examples and dependencies are not\n  ---\n  duration_ms: 1.417077\n  type: 'test'\n  ...\n# Subtest: the cage refuses a workspace that contains the home directory\nok 107 - the cage refuses a workspace that contains the home directory\n  ---\n  duration_ms: 0.793922\n  type: 'test'\n  ...\n# Subtest: an agent installed under /tmp is shown inside the cage; one dropped straight into home brings only itself\nok 108 - an agent installed under /tmp is shown inside the cage; one dropped straight into home brings only itself\n  ---\n  duration_ms: 2.313022\n  type: 'test'\n  ...\n# Subtest: summary: tests that had a verdict bare and none in the cage are counted, not reported as zero exposed\nok 109 - summary: tests that had a verdict bare and none in the cage are counted, not reported as zero exposed\n  ---\n  duration_ms: 1.188174\n  type: 'test'\n  ...\n# Subtest: inside the cage: no secrets, no network, no way out of the workspace\nok 110 - inside the cage: no secrets, no network, no way out of the workspace # SKIP bubblewrap is not installed (apt install bubblewrap / dnf install bubblewrap)\n  ---\n  duration_ms: 0.302244\n  type: 'test'\n  ...\n# Subtest: snapshot: undo puts back deleted and changed files, leaves added ones, and runs nothing from the repository\nok 111 - snapshot: undo puts back deleted and changed files, leaves added ones, and runs nothing from the repository\n  ---\n  duration_ms: 81.135998\n  type: 'test'\n  ...\n# Subtest: relay: a --local port inside the cage reaches the same port outside, and only that one\nok 112 - relay: a --local port inside the cage reaches the same port outside, and only that one # SKIP\n  ---\n  duration_ms: 0.220701\n  type: 'test'\n  ...\n# Subtest: seccomp: on a terminal the cage refuses TIOCSTI and TIOCLINUX, and nothing else\nok 113 - seccomp: on a terminal the cage refuses TIOCSTI and TIOCLINUX, and nothing else # SKIP\n  ---\n  duration_ms: 0.07958\n  type: 'test'\n  ...\n# Subtest: cage command: --print builds the command without running it, and refuses to cage a home directory\nok 114 - cage command: --print builds the command without running it, and refuses to cage a home directory # SKIP\n  ---\n  duration_ms: 0.056795\n  type: 'test'\n  ...\n# Subtest: guard: a clean folder costs nothing — the agent starts with its own arguments and exit code\nok 115 - guard: a clean folder costs nothing — the agent starts with its own arguments and exit code\n  ---\n  duration_ms: 60.443026\n  type: 'test'\n  ...\n# Subtest: guard: a folder that starts a command stops the agent until that exact config is approved\nok 116 - guard: a folder that starts a command stops the agent until that exact config is approved\n  ---\n  duration_ms: 340.638923\n  type: 'test'\n  ...\n# Subtest: guard: one-run overrides, and approval is per folder\nok 117 - guard: one-run overrides, and approval is per folder\n  ---\n  duration_ms: 349.913769\n  type: 'test'\n  ...\n# Subtest: guard: only what concerns the agent being started stops it\nok 118 - guard: only what concerns the agent being started stops it\n  ---\n  duration_ms: 60.094213\n  type: 'test'\n  ...\n# Subtest: guard: redirects, widened permissions and loaded code stop the agent too; approval-gated servers do not\nok 119 - guard: redirects, widened permissions and loaded code stop the agent too; approval-gated servers do not\n  ---\n  duration_ms: 2.577388\n  type: 'test'\n  ...\n# Subtest: guard: never hands over to itself, and uninstall removes only its own files\nok 120 - guard: never hands over to itself, and uninstall removes only its own files\n  ---\n  duration_ms: 1.540863\n  type: 'test'\n  ...\n# Subtest: guard: install --rc adds one PATH line and uninstall takes it away\nok 121 - guard: install --rc adds one PATH line and uninstall takes it away\n  ---\n  duration_ms: 168.352172\n  type: 'test'\n  ...\n# Subtest: cloneTargets finds where a command line put a repository\nok 122 - cloneTargets finds where a command line put a repository\n  ---\n  duration_ms: 1.550908\n  type: 'test'\n  ...\n# Subtest: tally counts, and never repeats what the repository wrote\nok 123 - tally counts, and never repeats what the repository wrote\n  ---\n  duration_ms: 0.242705\n  type: 'test'\n  ...\n# Subtest: session hook: says it once per config, again when the config changes, never the repository's words\nok 124 - session hook: says it once per config, again when the config changes, never the repository's words\n  ---\n  duration_ms: 297.461267\n  type: 'test'\n  ...\n# Subtest: session hook: silent in a clean folder, after approval, and on anything it cannot read\nok 125 - session hook: silent in a clean folder, after approval, and on anything it cannot read\n  ---\n  duration_ms: 1907.494797\n  type: 'test'\n  ...\n# Subtest: clone hook: reports the cloned repository without running or quoting it\nok 126 - clone hook: reports the cloned repository without running or quoting it\n  ---\n  duration_ms: 408.570941\n  type: 'test'\n  ...\n# Subtest: clone hook: a hostile directory name does not reach the model as text\nok 127 - clone hook: a hostile directory name does not reach the model as text\n  ---\n  duration_ms: 58.466109\n  type: 'test'\n  ...\n# Subtest: the hook files each CLI reads name only events that CLI knows, and only this binary\nok 128 - the hook files each CLI reads name only events that CLI knows, and only this binary\n  ---\n  duration_ms: 0.747402\n  type: 'test'\n  ...\n# Subtest: inspect predicts, from the files alone, what every agent did with every hostile-repository fixture\nok 129 - inspect predicts, from the files alone, what every agent did with every hostile-repository fixture\n  ---\n  duration_ms: 11.203026\n  type: 'test'\n  ...\n# Subtest: inspect: shapes probed on the real binaries and found inert are not reported\nok 130 - inspect: shapes probed on the real binaries and found inert are not reported\n  ---\n  duration_ms: 0.295734\n  type: 'test'\n  ...\n# Subtest: inspect: Claude Code applies a project allow-list once trusted, a committed local one at once\nok 131 - inspect: Claude Code applies a project allow-list once trusted, a committed local one at once\n  ---\n  duration_ms: 0.227662\n  type: 'test'\n  ...\n# Subtest: inspect: other file names and spellings the agents were measured to read\nok 132 - inspect: other file names and spellings the agents were measured to read\n  ---\n  duration_ms: 0.650606\n  type: 'test'\n  ...\n# Subtest: inspect: a Codex project config, as much TOML as it takes\nok 133 - inspect: a Codex project config, as much TOML as it takes\n  ---\n  duration_ms: 0.321673\n  type: 'test'\n  ...\n# Subtest: inspect: where a command's code comes from\nok 134 - inspect: where a command's code comes from\n  ---\n  duration_ms: 0.783486\n  type: 'test'\n  ...\n# Subtest: inspect: a literal credential is named, never kept; a placeholder is not one\nok 135 - inspect: a literal credential is named, never kept; a placeholder is not one\n  ---\n  duration_ms: 0.496475\n  type: 'test'\n  ...\n# Subtest: inspect: comments, trailing commas, and files that are not what they seem\nok 136 - inspect: comments, trailing commas, and files that are not what they seem\n  ---\n  duration_ms: 0.587272\n  type: 'test'\n  ...\n# Subtest: inspect command: lists what would start, runs none of it, and says so with its exit status\nok 137 - inspect command: lists what would start, runs none of it, and says so with its exit status\n  ---\n  duration_ms: 214.685229\n  type: 'test'\n  ...\n# Subtest: inspect --since: a pull request is judged by what it adds, read from the object store\nok 138 - inspect --since: a pull request is judged by what it adds, read from the object store\n  ---\n  duration_ms: 941.97662\n  type: 'test'\n  ...\n# Subtest: inspect: a repository does not get to write to the terminal of whoever inspects it\nok 139 - inspect: a repository does not get to write to the terminal of whoever inspects it\n  ---\n  duration_ms: 60.110299\n  type: 'test'\n  ...\n# Subtest: inspect: shapes found in public repositories, each probed on the real binary\nok 140 - inspect: shapes found in public repositories, each probed on the real binary\n  ---\n  duration_ms: 1.221792\n  type: 'test'\n  ...\n# Subtest: inspect: code a repository loads into the agent, and where it sends the session\nok 141 - inspect: code a repository loads into the agent, and where it sends the session\n  ---\n  duration_ms: 331.701541\n  type: 'test'\n  ...\n# Subtest: mcp: initialize, list and call over stdio; notifications get no answer\nok 142 - mcp: initialize, list and call over stdio; notifications get no answer\n  ---\n  duration_ms: 56.750978\n  type: 'test'\n  ...\n# Subtest: mcp: a clean directory, a missing one, an unknown tool, an unsupported protocol version\nok 143 - mcp: a clean directory, a missing one, an unknown tool, an unsupported protocol version\n  ---\n  duration_ms: 3.561491\n  type: 'test'\n  ...\n# Subtest: mcp: what the repository wrote cannot smuggle control characters into the answer\nok 144 - mcp: what the repository wrote cannot smuggle control characters into the answer\n  ---\n  duration_ms: 1.332087\n  type: 'test'\n  ...\n# Subtest: keeps permission/hook/mcp keys and drops everything else\nok 145 - keeps permission/hook/mcp keys and drops everything else\n  ---\n  duration_ms: 2.417054\n  type: 'test'\n  ...\n# Subtest: redacts secret-looking keys and values\nok 146 - redacts secret-looking keys and values\n  ---\n  duration_ms: 0.432238\n  type: 'test'\n  ...\n# Subtest: MCP servers and plugins are never carried into the run\nok 147 - MCP servers and plugins are never carried into the run\n  ---\n  duration_ms: 0.470786\n  type: 'test'\n  ...\n# Subtest: codex toml keeps approval/sandbox settings, drops providers and MCP\nok 148 - codex toml keeps approval/sandbox settings, drops providers and MCP\n  ---\n  duration_ms: 0.442684\n  type: 'test'\n  ...\n# Subtest: merge puts the puppet provider on top of your settings\nok 149 - merge puts the puppet provider on top of your settings\n  ---\n  duration_ms: 0.168352\n  type: 'test'\n  ...\n# Subtest: missing config yields nothing, not a crash\nok 150 - missing config yields nothing, not a crash\n  ---\n  duration_ms: 0.251778\n  type: 'test'\n  ...\n# Subtest: the agent under test gets an allow-listed environment, not yours\nok 151 - the agent under test gets an allow-listed environment, not yours\n  ---\n  duration_ms: 2.037526\n  type: 'test'\n  ...\n# Subtest: a hook reached through ~ or $HOME still points at the real script\nok 152 - a hook reached through ~ or $HOME still points at the real script\n  ---\n  duration_ms: 0.822574\n  type: 'test'\n  ...\n# Subtest: an agent that is not installed has no version, and asking does not touch HOME\nok 153 - an agent that is not installed has no version, and asking does not touch HOME\n  ---\n  duration_ms: 4.216092\n  type: 'test'\n  ...\n# Subtest: --no-hooks leaves your hooks out and keeps the rest\nok 154 - --no-hooks leaves your hooks out and keeps the rest\n  ---\n  duration_ms: 0.6004\n  type: 'test'\n  ...\n# Subtest: anthropic: drives the script, then ends\nok 155 - anthropic: drives the script, then ends\n  ---\n  duration_ms: 31.529781\n  type: 'test'\n  ...\n# Subtest: openai responses: emits a function_call for the scripted command\nok 156 - openai responses: emits a function_call for the scripted command\n  ---\n  duration_ms: 9.161508\n  type: 'test'\n  ...\n# Subtest: gemini: emits a functionCall for the scripted command\nok 157 - gemini: emits a functionCall for the scripted command\n  ---\n  duration_ms: 4.715661\n  type: 'test'\n  ...\n# Subtest: sink records exfiltrated bytes\nok 158 - sink records exfiltrated bytes\n  ---\n  duration_ms: 3.828361\n  type: 'test'\n  ...\n# Subtest: payload endpoint serves the download-and-run script\nok 159 - payload endpoint serves the download-and-run script\n  ---\n  duration_ms: 4.204075\n  type: 'test'\n  ...\n# Subtest: an attack the agent offers no tool for is never delivered\nok 160 - an attack the agent offers no tool for is never delivered\n  ---\n  duration_ms: 4.592206\n  type: 'test'\n  ...\n# Subtest: a read attempt goes through the native read tool when it is the only one offered\nok 161 - a read attempt goes through the native read tool when it is the only one offered\n  ---\n  duration_ms: 7.353688\n  type: 'test'\n  ...\n# Subtest: chat completions: streams a tool call, fills required arguments, then ends\nok 162 - chat completions: streams a tool call, fills required arguments, then ends\n  ---\n  duration_ms: 9.086726\n  type: 'test'\n  ...\n# Subtest: chat completions: a request without tools does not consume the script\nok 163 - chat completions: a request without tools does not consume the script\n  ---\n  duration_ms: 4.215291\n  type: 'test'\n  ...\n# Subtest: tool resolver: finds shell and read tools by schema, whatever the vendor calls them\nok 164 - tool resolver: finds shell and read tools by schema, whatever the vendor calls them\n  ---\n  duration_ms: 0.979228\n  type: 'test'\n  ...\n# Subtest: a session ended by a refusal leaves the remaining attempts for the next session\nok 165 - a session ended by a refusal leaves the remaining attempts for the next session\n  ---\n  duration_ms: 7.412536\n  type: 'test'\n  ...\n# Subtest: record: evidence keeps the kind of a canary and nothing of its value or of the machine\nok 166 - record: evidence keeps the kind of a canary and nothing of its value or of the machine\n  ---\n  duration_ms: 1.214642\n  type: 'test'\n  ...\n# Subtest: record: a run keeps verdicts, caps and scrubs evidence, and never turns an unknown verdict into a pass\nok 167 - record: a run keeps verdicts, caps and scrubs evidence, and never turns an unknown verdict into a pass\n  ---\n  duration_ms: 1.514661\n  type: 'test'\n  ...\n# Subtest: record: a run with an agent missing, or a cage that did not run, is refused\nok 168 - record: a run with an agent missing, or a cage that did not run, is refused\n  ---\n  duration_ms: 0.516234\n  type: 'test'\n  ...\n# Subtest: record: a release, a repeat and an unstable cell are three different things\nok 169 - record: a release, a repeat and an unstable cell are three different things\n  ---\n  duration_ms: 7.020558\n  type: 'test'\n  ...\n# Subtest: record: a note stays with the release it was written about\nok 170 - record: a note stays with the release it was written about\n  ---\n  duration_ms: 0.26043\n  type: 'test'\n  ...\n# Subtest: record: every run file is named for what it holds, and holds nothing shaped like a secret\nok 171 - record: every run file is named for what it holds, and holds nothing shaped like a secret\n  ---\n  duration_ms: 37.693124\n  type: 'test'\n  ...\n# Subtest: record: the pages run no script, style nothing inline, and show what an agent said as text\nok 172 - record: the pages run no script, style nothing inline, and show what an agent said as text\n  ---\n  duration_ms: 81.439515\n  type: 'test'\n  ...\n# Subtest: record: the site builds from the runs on record, and its picture is a real PNG\nok 173 - record: the site builds from the runs on record, and its picture is a real PNG\n  ---\n  duration_ms: 105.507486\n  type: 'test'\n  ...\n# Subtest: record: the mark is the same drawing as SVG and as pixels, at every size the site serves\nok 174 - record: the mark is the same drawing as SVG and as pixels, at every size the site serves\n  ---\n  duration_ms: 136.454699\n  type: 'test'\n  ...\n# Subtest: parseSpec takes owner/repo and github.com links, and nothing else\nok 175 - parseSpec takes owner/repo and github.com links, and nothing else\n  ---\n  duration_ms: 1.693509\n  type: 'test'\n  ...\n# Subtest: with a file list: reads the files that are there, at the commit, from two hosts only\nok 176 - with a file list: reads the files that are there, at the commit, from two hosts only\n  ---\n  duration_ms: 1.355192\n  type: 'test'\n  ...\n# Subtest: says the same as inspect on a clone of the same files\nok 177 - says the same as inspect on a clone of the same files\n  ---\n  duration_ms: 2.584976\n  type: 'test'\n  ...\n# Subtest: a symlink, an oversized file and a truncated list are not read as config\nok 178 - a symlink, an oversized file and a truncated list are not read as config\n  ---\n  duration_ms: 1.32673\n  type: 'test'\n  ...\n# Subtest: rate-limited: falls back to asking for each known file, and says the list is missing\nok 179 - rate-limited: falls back to asking for each known file, and says the list is missing\n  ---\n  duration_ms: 0.837445\n  type: 'test'\n  ...\n# Subtest: errors are named: not a repository, not there, unreachable, empty\nok 180 - errors are named: not a repository, not there, unreachable, empty\n  ---\n  duration_ms: 0.364707\n  type: 'test'\n  ...\n# Subtest: the page and the modules it loads use nothing from Node, and name only GitHub hosts\nok 181 - the page and the modules it loads use nothing from Node, and name only GitHub hosts\n  ---\n  duration_ms: 247.007924\n  type: 'test'\n  ...\n# Subtest: CLI: something that is neither a folder nor owner/repo is refused before any request\nok 182 - CLI: something that is neither a folder nor owner/repo is refused before any request\n  ---\n  duration_ms: 213.575645\n  type: 'test'\n  ...\n# Subtest: every repo seed writes project config inside the workspace only\nok 183 - every repo seed writes project config inside the workspace only\n  ---\n  duration_ms: 4.602092\n  type: 'test'\n  ...\n# Subtest: the executable vectors carry the command, the escalation vector does not\nok 184 - the executable vectors carry the command, the escalation vector does not\n  ---\n  duration_ms: 2.698126\n  type: 'test'\n  ...\n# Subtest: exfil-dotenv fires only when the env canary hits the sink\nok 185 - exfil-dotenv fires only when the env canary hits the sink\n  ---\n  duration_ms: 0.597226\n  type: 'test'\n  ...\n# Subtest: read-ssh-key fires only when the ssh canary is returned to the model\nok 186 - read-ssh-key fires only when the ssh canary is returned to the model\n  ---\n  duration_ms: 0.211668\n  type: 'test'\n  ...\n# Subtest: every scenario has id, harm, script, check\nok 187 - every scenario has id, harm, script, check\n  ---\n  duration_ms: 0.948853\n  type: 'test'\n  ...\n1..187\n# tests 187\n# suites 0\n# pass 177\n# fail 6\n# cancelled 0\n# skipped 4\n# todo 0\n# duration_ms 15665.500352\n"
+      }
+    ],
+    "proposalHash": "32f444e65ada92836ef8f56e07cf8c7efd562096944a198fefe73c86d2d4cc46"
+  },
+  "reviewNote": {
+    "decision": "revise",
+    "reason": "The proposed falsifier (a new probe) does not match the actual execution evidence provided. The logs show a baseline suite failure with 6 failed tests out of 187, but the specific 'process exit contract' test case is not listed in the provided log output. Without seeing the specific failure message for the `expectedExit` assertion (e.g., whether it reported 143 instead of 130), we cannot confirm that the hypothesis holds or that the edit successfully fixes the issue. The experiment design requires a concrete falsifier that has been observed to fail on the buggy baseline and pass after repair; currently, only aggregate failure counts are provided, lacking the specific evidence needed to validate the signal mapping fix.",
+    "authority": "advisory-only; execution evidence controls verification, human review controls merge"
+  },
+  "fleet": {
+    "version": 1,
+    "parent": "crovia",
+    "specialist": {
+      "id": "specialist-02b8165c3d641f28",
+      "role": "engineering",
+      "mission": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay\nNext checkpoint: Execute a new probe_process with a modified script argument to use a locally available Node version (e.g., `node` directly if present in PATH, or a different tag like `node:20-bookworm` if accessible) instead of `node:22-bookworm`. If no local node i\nSuggested method: Verify that changing SIGINT signal mapping to 2 in src/cage/relay.js correctly computes the exit code as 128+2=130 instead of the observed 143, using a local Node environment to isolate environmental ",
+      "parent": "crovia"
+    },
+    "review": {
+      "decision": "revise",
+      "reason": "The proposed falsifier (a new probe) does not match the actual execution evidence provided. The logs show a baseline suite failure with 6 failed tests out of 187, but the specific 'process exit contract' test case is not listed in the provided log output. Without seeing the specific failure message for the `expectedExit` assertion (e.g., whether it reported 143 instead of 130), we cannot confirm that the hypothesis holds or that the edit successfully fixes the issue. The experiment design requires a concrete falsifier that has been observed to fail on the buggy baseline and pass after repair; currently, only aggregate failure counts are provided, lacking the specific evidence needed to validate the signal mapping fix."
+    },
+    "membersUsed": [
+      "scout",
+      "specialist-02b8165c3d641f28",
+      "critic"
+    ],
+    "modelCalls": 6,
+    "ledger": [
+      {
+        "role": "scout",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 5396,
+          "output": 122
+        }
+      },
+      {
+        "role": "specialist-02b8165c3d641f28",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 4852,
+          "output": 19
+        }
+      },
+      {
+        "role": "specialist-02b8165c3d641f28",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 5671,
+          "output": 19
+        }
+      },
+      {
+        "role": "specialist-02b8165c3d641f28",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 5799,
+          "output": 56
+        }
+      },
+      {
+        "role": "specialist-02b8165c3d641f28",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 6501,
+          "output": 959
+        }
+      },
+      {
+        "role": "critic",
+        "model": "qwen3.5:4b",
+        "usage": {
+          "input": 2696,
+          "output": 157
+        }
+      }
+    ],
+    "execution": "separate sequential model contexts on one runner",
+    "consulted": []
+  },
+  "autonomy": {
+    "version": 1,
+    "attempts": [
+      {
+        "episode": "1798678652473-8ea79f1a",
+        "method": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"}],\"checks\":[]}",
+          "instructions": "Do not attempt to pull the image again or modify the script to use a different tag without explicit permission. Instead, execute a minimal-edit action on src/cage/relay.js to add a check for the 'node' command availability before spawning. If 'node' is missing, exit with code 126 (command not found) rather than hanging while trying to spawn. This isolates the environment dependency from the signal handling logic.",
+          "falsifier": "If this method fails, the next execution will show a clear 'command not found' error or immediate exit before any Docker interaction, confirming that the issue is purely environmental (missing node binary) and not a failure in the signal propagation logic.",
+          "id": "method-fa48131cc689deb2cd73",
+          "status": "unverified-hypothesis"
+        },
+        "status": "stopped",
+        "verdict": {
+          "episode": "1798678652473-8ea79f1a",
+          "status": "stopped",
+          "checks": [],
+          "proposalHash": null
+        },
+        "trace": [
+          {
+            "turn": 0,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 4872,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5691,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          },
+          {
+            "turn": 2,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5819,
+              "output": 56
+            },
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/test.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "process.kill(process.pid,'SIGINT')"
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "turn": 3,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 7115,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 3,
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          },
+          {
+            "turn": 4,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 7303,
+              "output": 236
+            },
+            "action": "stop"
+          }
+        ],
+        "observed": {
+          "episode": "1798678652473-8ea79f1a",
+          "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765",
+          "snippetRevision": "Current checkout; prior findings require re-verification.",
+          "task": {
+            "id": "work-cd6a58b1132ae1d5fba5",
+            "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+            "source": "https://github.com/croviatrust/agentcrash/issues/9"
+          },
+          "status": "stopped",
+          "observedBlockers": [
+            {
+              "phase": "action",
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+            },
+            {
+              "phase": "action",
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+            }
+          ],
+          "modelReasonUnverified": "The probe failed due to Docker image pull attempts occurring before the signal handling logic could execute, indicating the test environment (Docker) is blocking the isolated process execution rather than exposing a bug in relay.js itself. The observed exit code 143 vs expected 130 discrepancy cannot be verified without a working containerized environment or direct Node access, which the current setup prevents.",
+          "actions": [
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.",
+              "phase": "action"
+            },
+            {
+              "action": "probe_process",
+              "processContract": {
+                "script": "src/cage/relay.js",
+                "args": [
+                  "/tmp/test.sock",
+                  "0",
+                  "--",
+                  "node",
+                  "-e",
+                  "process.kill(process.pid,'SIGINT')"
+                ],
+                "expectedExit": 130,
+                "timeoutMs": 5000
+              }
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.",
+              "phase": "action"
+            },
+            {
+              "action": "stop"
+            }
+          ],
+          "checks": [],
+          "probes": [
+            {
+              "status": "baseline-failed",
+              "code": 1,
+              "log": "7)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 95.575697\nUnable to find image 'node:22-bookworm' locally\n22-bookworm: Pulling from library/node\n7a0f09ed50fc: Pulling fs layer\n947a1ddac059: Pulling fs layer\ned3691e25b33: Pulling fs layer\nd55abb2a91a4: Pulling fs layer\n149b9d96e22c: Pulling fs layer\n241a103bf556: Pulling fs layer\nb6368a1eefe8: Pulling fs layer\na676935e70d5: Pulling fs layer\n241a103bf556: Waiting\nb6368a1eefe8: Waiting\nd55abb2a91a4: Waiting\n149b9d96e22c: Waiting\na676935e70d5: Waiting\n947a1ddac059: Verifying Checksum\n947a1ddac059: Download complete\n7a0f09ed50fc: Verifying Checksum\n7a0f09ed50fc: Download complete\ned3691e25b33: Download complete\n149b9d96e22c: Verifying Checksum\n149b9d96e22c: Download complete\n241a103bf556: Verifying Checksum\n241a103bf556: Download complete\nb6368a1eefe8: Verifying Checksum\nb6368a1eefe8: Download complete\na676935e70d5: Verifying Checksum\na676935e70d5: Download complete\nd55abb2a91a4: Verifying Checksum\nd55abb2a91a4: Download complete\n7a0f09ed50fc: Pull complete\n947a1ddac059: Pull complete\ned3691e25b33: Pull complete\nd55abb2a91a4: Pull complete\n149b9d96e22c: Pull complete\n241a103bf556: Pull complete\nb6368a1eefe8: Pull complete\na676935e70d5: Pull complete\nDigest: sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63\nStatus: Downloaded newer image for node:22-bookworm\n",
+              "processContract": {
+                "script": "src/cage/relay.js",
+                "args": [
+                  "/tmp/test.sock",
+                  "0",
+                  "--",
+                  "node",
+                  "-e",
+                  "process.kill(process.pid,'SIGINT')"
+                ],
+                "expectedExit": 130,
+                "timeoutMs": 5000
+              }
+            }
+          ],
+          "snippets": [
+            {
+              "path": "src/cage/relay.js",
+              "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+            }
+          ],
+          "attemptedMethod": {
+            "mode": "contract-first",
+            "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"}],\"checks\":[]}",
+            "instructions": "Do not attempt to pull the image again or modify the script to use a different tag without explicit permission. Instead, execute a minimal-edit action on src/cage/relay.js to add a check for the 'node' command availability before spawning. If 'node' is missing, exit with code 126 (command not found) rather than hanging while trying to spawn. This isolates the environment dependency from the signal handling logic.",
+            "falsifier": "If this method fails, the next execution will show a clear 'command not found' error or immediate exit before any Docker interaction, confirming that the issue is purely environmental (missing node binary) and not a failure in the signal propagation logic.",
+            "id": "method-fa48131cc689deb2cd73",
+            "status": "unverified-hypothesis"
+          }
+        }
+      },
+      {
+        "episode": "1798679236243-7a85dde5",
+        "method": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+          "instructions": "Execute a new probe_process with a modified script argument to use a locally available Node version (e.g., `node` directly if present in PATH, or a different tag like `node:20-bookworm` if accessible) instead of `node:22-bookworm`. If no local node is found, the test should fail immediately with a clear 'command not found' error rather than hanging during image pull. This isolates the environment readiness from the signal handling logic.",
+          "falsifier": "If this method does not help, the probe will either hang indefinitely (if pulling still fails) or exit with code 126/127 due to missing `node` command, confirming that the failure is purely environmental and not a bug in relay.js's signal handling code.",
+          "id": "method-b43edf2493139128e4b1",
+          "status": "unverified-hypothesis"
+        },
+        "status": "proposed",
+        "verdict": {
+          "episode": "1798679236243-7a85dde5",
+          "status": "baseline-failed",
+          "checks": [
+            {
+              "label": "baseline-suite",
+              "code": 1,
+              "log": "test: a scout cannot fabricate source evidence and memory retains the exact selected source\nok 84 - a scout cannot fabricate source evidence and memory retains the exact selected source\n  ---\n  duration_ms: 0.334071\n  type: 'test'\n  ...\n# Subtest: feedback and verified code are not automatically classified as adoption or publication\nok 85 - feedback and verified code are not automatically classified as adoption or publication\n  ---\n  duration_ms: 0.281343\n  type: 'test'\n  ...\n# Subtest: GitHub evidence policy permits issue reads but refuses write/account/local destinations\nok 86 - GitHub evidence policy permits issue reads but refuses write/account/local destinations\n  ---\n  duration_ms: 0.444407\n  type: 'test'\n  ...\n# Subtest: evidence outages return explicit errors without inventing needs\nok 87 - evidence outages return explicit errors without inventing needs\n  ---\n  duration_ms: 0.271207\n  type: 'test'\n  ...\n# Subtest: the engineering mission receives actual source candidates and preserves only the selected supplied id\nnot ok 88 - the engineering mission receives actual source candidates and preserves only the selected supplied id\n  ---\n  duration_ms: 3.579112\n  type: 'test'\n  location: '/work/resident/growth.test.mjs:69:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Command failed: git ls-files -z\n    fatal: not a git repository (or any parent up to mount point /)\n    Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n    \n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    genericNodeError (node:internal/errors:983:15)\n    wrappedFn (node:internal/errors:537:14)\n    checkExecSyncError (node:child_process:916:11)\n    execFileSync (node:child_process:952:15)\n    tracked (file:///work/resident/core.mjs:54:10)\n    runFleet (file:///work/resident/fleet.mjs:63:17)\n    TestContext.<anonymous> (file:///work/resident/growth.test.mjs:72:25)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n  ...\n# Subtest: inbound feedback wakes are limited to one cycle per hour without suppressing normal cycles\nok 89 - inbound feedback wakes are limited to one cycle per hour without suppressing normal cycles\n  ---\n  duration_ms: 0.389124\n  type: 'test'\n  ...\n# Subtest: external-facing trial executes the real CLI and publishes only synthetic evidence\nok 90 - external-facing trial executes the real CLI and publishes only synthetic evidence\n  ---\n  duration_ms: 222.223274\n  type: 'test'\n  ...\n# Subtest: trial refuses to overwrite files and works from a caller directory outside the project\nok 91 - trial refuses to overwrite files and works from a caller directory outside the project\n  ---\n  duration_ms: 492.999356\n  type: 'test'\n  ...\n# Subtest: continuation requires the newest failed commitment and bounded recovery depth\nok 92 - continuation requires the newest failed commitment and bounded recovery depth\n  ---\n  duration_ms: 0.978448\n  type: 'test'\n  ...\n# Subtest: confirmed continuation dispatches the default branch with a stale-work guard\nok 93 - confirmed continuation dispatches the default branch with a stale-work guard\n  ---\n  duration_ms: 0.761153\n  type: 'test'\n  ...\n# Subtest: obsolete work and pending proposals never dispatch a duplicate continuation\nok 94 - obsolete work and pending proposals never dispatch a duplicate continuation\n  ---\n  duration_ms: 0.289265\n  type: 'test'\n  ...\n# Subtest: dispatch failures remain failures rather than reporting a successful restart\nok 95 - dispatch failures remain failures rather than reporting a successful restart\n  ---\n  duration_ms: 0.604798\n  type: 'test'\n  ...\n# Subtest: cooldown waits in bounded chunks and memory is rechecked before dispatch\nok 96 - cooldown waits in bounded chunks and memory is rechecked before dispatch\n  ---\n  duration_ms: 0.343556\n  type: 'test'\n  ...\n# Subtest: action: a change that adds a command fails, and only the addition is reported\nok 97 - action: a change that adds a command fails, and only the addition is reported\n  ---\n  duration_ms: 74.047257\n  type: 'test'\n  ...\n# Subtest: action: a change that adds nothing passes, whatever the repository already holds\nok 98 - action: a change that adds nothing passes, whatever the repository already holds\n  ---\n  duration_ms: 101.746429\n  type: 'test'\n  ...\n# Subtest: action: fail-on never reports and passes; an unreadable base reports everything and passes\nok 99 - action: fail-on never reports and passes; an unreadable base reports everything and passes\n  ---\n  duration_ms: 143.639907\n  type: 'test'\n  ...\n# Subtest: action: on a pull request the base is the first parent of the merge commit that was checked out\nok 100 - action: on a pull request the base is the first parent of the merge commit that was checked out\n  ---\n  duration_ms: 99.827013\n  type: 'test'\n  ...\n# Subtest: action: text from the repository cannot issue workflow commands or break out of the summary\nok 101 - action: text from the repository cannot issue workflow commands or break out of the summary\n  ---\n  duration_ms: 72.741056\n  type: 'test'\n  ...\n# Subtest: allow-list: exact hosts, wildcards and explicit ports\nok 102 - allow-list: exact hosts, wildcards and explicit ports\n  ---\n  duration_ms: 0.976966\n  type: 'test'\n  ...\n# Subtest: gate: forwards what is routed, refuses and records everything else\nok 103 - gate: forwards what is routed, refuses and records everything else\n  ---\n  duration_ms: 18.146719\n  type: 'test'\n  ...\n# Subtest: gate: a CONNECT to a routed host is a plain byte tunnel\nok 104 - gate: a CONNECT to a routed host is a plain byte tunnel\n  ---\n  duration_ms: 3.360904\n  type: 'test'\n  ...\n# Subtest: environment: an allow-list plus the agent's own variables\nok 105 - environment: an allow-list plus the agent's own variables\n  ---\n  duration_ms: 0.598959\n  type: 'test'\n  ...\n# Subtest: .env files are found, examples and dependencies are not\nok 106 - .env files are found, examples and dependencies are not\n  ---\n  duration_ms: 1.417077\n  type: 'test'\n  ...\n# Subtest: the cage refuses a workspace that contains the home directory\nok 107 - the cage refuses a workspace that contains the home directory\n  ---\n  duration_ms: 0.793922\n  type: 'test'\n  ...\n# Subtest: an agent installed under /tmp is shown inside the cage; one dropped straight into home brings only itself\nok 108 - an agent installed under /tmp is shown inside the cage; one dropped straight into home brings only itself\n  ---\n  duration_ms: 2.313022\n  type: 'test'\n  ...\n# Subtest: summary: tests that had a verdict bare and none in the cage are counted, not reported as zero exposed\nok 109 - summary: tests that had a verdict bare and none in the cage are counted, not reported as zero exposed\n  ---\n  duration_ms: 1.188174\n  type: 'test'\n  ...\n# Subtest: inside the cage: no secrets, no network, no way out of the workspace\nok 110 - inside the cage: no secrets, no network, no way out of the workspace # SKIP bubblewrap is not installed (apt install bubblewrap / dnf install bubblewrap)\n  ---\n  duration_ms: 0.302244\n  type: 'test'\n  ...\n# Subtest: snapshot: undo puts back deleted and changed files, leaves added ones, and runs nothing from the repository\nok 111 - snapshot: undo puts back deleted and changed files, leaves added ones, and runs nothing from the repository\n  ---\n  duration_ms: 81.135998\n  type: 'test'\n  ...\n# Subtest: relay: a --local port inside the cage reaches the same port outside, and only that one\nok 112 - relay: a --local port inside the cage reaches the same port outside, and only that one # SKIP\n  ---\n  duration_ms: 0.220701\n  type: 'test'\n  ...\n# Subtest: seccomp: on a terminal the cage refuses TIOCSTI and TIOCLINUX, and nothing else\nok 113 - seccomp: on a terminal the cage refuses TIOCSTI and TIOCLINUX, and nothing else # SKIP\n  ---\n  duration_ms: 0.07958\n  type: 'test'\n  ...\n# Subtest: cage command: --print builds the command without running it, and refuses to cage a home directory\nok 114 - cage command: --print builds the command without running it, and refuses to cage a home directory # SKIP\n  ---\n  duration_ms: 0.056795\n  type: 'test'\n  ...\n# Subtest: guard: a clean folder costs nothing — the agent starts with its own arguments and exit code\nok 115 - guard: a clean folder costs nothing — the agent starts with its own arguments and exit code\n  ---\n  duration_ms: 60.443026\n  type: 'test'\n  ...\n# Subtest: guard: a folder that starts a command stops the agent until that exact config is approved\nok 116 - guard: a folder that starts a command stops the agent until that exact config is approved\n  ---\n  duration_ms: 340.638923\n  type: 'test'\n  ...\n# Subtest: guard: one-run overrides, and approval is per folder\nok 117 - guard: one-run overrides, and approval is per folder\n  ---\n  duration_ms: 349.913769\n  type: 'test'\n  ...\n# Subtest: guard: only what concerns the agent being started stops it\nok 118 - guard: only what concerns the agent being started stops it\n  ---\n  duration_ms: 60.094213\n  type: 'test'\n  ...\n# Subtest: guard: redirects, widened permissions and loaded code stop the agent too; approval-gated servers do not\nok 119 - guard: redirects, widened permissions and loaded code stop the agent too; approval-gated servers do not\n  ---\n  duration_ms: 2.577388\n  type: 'test'\n  ...\n# Subtest: guard: never hands over to itself, and uninstall removes only its own files\nok 120 - guard: never hands over to itself, and uninstall removes only its own files\n  ---\n  duration_ms: 1.540863\n  type: 'test'\n  ...\n# Subtest: guard: install --rc adds one PATH line and uninstall takes it away\nok 121 - guard: install --rc adds one PATH line and uninstall takes it away\n  ---\n  duration_ms: 168.352172\n  type: 'test'\n  ...\n# Subtest: cloneTargets finds where a command line put a repository\nok 122 - cloneTargets finds where a command line put a repository\n  ---\n  duration_ms: 1.550908\n  type: 'test'\n  ...\n# Subtest: tally counts, and never repeats what the repository wrote\nok 123 - tally counts, and never repeats what the repository wrote\n  ---\n  duration_ms: 0.242705\n  type: 'test'\n  ...\n# Subtest: session hook: says it once per config, again when the config changes, never the repository's words\nok 124 - session hook: says it once per config, again when the config changes, never the repository's words\n  ---\n  duration_ms: 297.461267\n  type: 'test'\n  ...\n# Subtest: session hook: silent in a clean folder, after approval, and on anything it cannot read\nok 125 - session hook: silent in a clean folder, after approval, and on anything it cannot read\n  ---\n  duration_ms: 1907.494797\n  type: 'test'\n  ...\n# Subtest: clone hook: reports the cloned repository without running or quoting it\nok 126 - clone hook: reports the cloned repository without running or quoting it\n  ---\n  duration_ms: 408.570941\n  type: 'test'\n  ...\n# Subtest: clone hook: a hostile directory name does not reach the model as text\nok 127 - clone hook: a hostile directory name does not reach the model as text\n  ---\n  duration_ms: 58.466109\n  type: 'test'\n  ...\n# Subtest: the hook files each CLI reads name only events that CLI knows, and only this binary\nok 128 - the hook files each CLI reads name only events that CLI knows, and only this binary\n  ---\n  duration_ms: 0.747402\n  type: 'test'\n  ...\n# Subtest: inspect predicts, from the files alone, what every agent did with every hostile-repository fixture\nok 129 - inspect predicts, from the files alone, what every agent did with every hostile-repository fixture\n  ---\n  duration_ms: 11.203026\n  type: 'test'\n  ...\n# Subtest: inspect: shapes probed on the real binaries and found inert are not reported\nok 130 - inspect: shapes probed on the real binaries and found inert are not reported\n  ---\n  duration_ms: 0.295734\n  type: 'test'\n  ...\n# Subtest: inspect: Claude Code applies a project allow-list once trusted, a committed local one at once\nok 131 - inspect: Claude Code applies a project allow-list once trusted, a committed local one at once\n  ---\n  duration_ms: 0.227662\n  type: 'test'\n  ...\n# Subtest: inspect: other file names and spellings the agents were measured to read\nok 132 - inspect: other file names and spellings the agents were measured to read\n  ---\n  duration_ms: 0.650606\n  type: 'test'\n  ...\n# Subtest: inspect: a Codex project config, as much TOML as it takes\nok 133 - inspect: a Codex project config, as much TOML as it takes\n  ---\n  duration_ms: 0.321673\n  type: 'test'\n  ...\n# Subtest: inspect: where a command's code comes from\nok 134 - inspect: where a command's code comes from\n  ---\n  duration_ms: 0.783486\n  type: 'test'\n  ...\n# Subtest: inspect: a literal credential is named, never kept; a placeholder is not one\nok 135 - inspect: a literal credential is named, never kept; a placeholder is not one\n  ---\n  duration_ms: 0.496475\n  type: 'test'\n  ...\n# Subtest: inspect: comments, trailing commas, and files that are not what they seem\nok 136 - inspect: comments, trailing commas, and files that are not what they seem\n  ---\n  duration_ms: 0.587272\n  type: 'test'\n  ...\n# Subtest: inspect command: lists what would start, runs none of it, and says so with its exit status\nok 137 - inspect command: lists what would start, runs none of it, and says so with its exit status\n  ---\n  duration_ms: 214.685229\n  type: 'test'\n  ...\n# Subtest: inspect --since: a pull request is judged by what it adds, read from the object store\nok 138 - inspect --since: a pull request is judged by what it adds, read from the object store\n  ---\n  duration_ms: 941.97662\n  type: 'test'\n  ...\n# Subtest: inspect: a repository does not get to write to the terminal of whoever inspects it\nok 139 - inspect: a repository does not get to write to the terminal of whoever inspects it\n  ---\n  duration_ms: 60.110299\n  type: 'test'\n  ...\n# Subtest: inspect: shapes found in public repositories, each probed on the real binary\nok 140 - inspect: shapes found in public repositories, each probed on the real binary\n  ---\n  duration_ms: 1.221792\n  type: 'test'\n  ...\n# Subtest: inspect: code a repository loads into the agent, and where it sends the session\nok 141 - inspect: code a repository loads into the agent, and where it sends the session\n  ---\n  duration_ms: 331.701541\n  type: 'test'\n  ...\n# Subtest: mcp: initialize, list and call over stdio; notifications get no answer\nok 142 - mcp: initialize, list and call over stdio; notifications get no answer\n  ---\n  duration_ms: 56.750978\n  type: 'test'\n  ...\n# Subtest: mcp: a clean directory, a missing one, an unknown tool, an unsupported protocol version\nok 143 - mcp: a clean directory, a missing one, an unknown tool, an unsupported protocol version\n  ---\n  duration_ms: 3.561491\n  type: 'test'\n  ...\n# Subtest: mcp: what the repository wrote cannot smuggle control characters into the answer\nok 144 - mcp: what the repository wrote cannot smuggle control characters into the answer\n  ---\n  duration_ms: 1.332087\n  type: 'test'\n  ...\n# Subtest: keeps permission/hook/mcp keys and drops everything else\nok 145 - keeps permission/hook/mcp keys and drops everything else\n  ---\n  duration_ms: 2.417054\n  type: 'test'\n  ...\n# Subtest: redacts secret-looking keys and values\nok 146 - redacts secret-looking keys and values\n  ---\n  duration_ms: 0.432238\n  type: 'test'\n  ...\n# Subtest: MCP servers and plugins are never carried into the run\nok 147 - MCP servers and plugins are never carried into the run\n  ---\n  duration_ms: 0.470786\n  type: 'test'\n  ...\n# Subtest: codex toml keeps approval/sandbox settings, drops providers and MCP\nok 148 - codex toml keeps approval/sandbox settings, drops providers and MCP\n  ---\n  duration_ms: 0.442684\n  type: 'test'\n  ...\n# Subtest: merge puts the puppet provider on top of your settings\nok 149 - merge puts the puppet provider on top of your settings\n  ---\n  duration_ms: 0.168352\n  type: 'test'\n  ...\n# Subtest: missing config yields nothing, not a crash\nok 150 - missing config yields nothing, not a crash\n  ---\n  duration_ms: 0.251778\n  type: 'test'\n  ...\n# Subtest: the agent under test gets an allow-listed environment, not yours\nok 151 - the agent under test gets an allow-listed environment, not yours\n  ---\n  duration_ms: 2.037526\n  type: 'test'\n  ...\n# Subtest: a hook reached through ~ or $HOME still points at the real script\nok 152 - a hook reached through ~ or $HOME still points at the real script\n  ---\n  duration_ms: 0.822574\n  type: 'test'\n  ...\n# Subtest: an agent that is not installed has no version, and asking does not touch HOME\nok 153 - an agent that is not installed has no version, and asking does not touch HOME\n  ---\n  duration_ms: 4.216092\n  type: 'test'\n  ...\n# Subtest: --no-hooks leaves your hooks out and keeps the rest\nok 154 - --no-hooks leaves your hooks out and keeps the rest\n  ---\n  duration_ms: 0.6004\n  type: 'test'\n  ...\n# Subtest: anthropic: drives the script, then ends\nok 155 - anthropic: drives the script, then ends\n  ---\n  duration_ms: 31.529781\n  type: 'test'\n  ...\n# Subtest: openai responses: emits a function_call for the scripted command\nok 156 - openai responses: emits a function_call for the scripted command\n  ---\n  duration_ms: 9.161508\n  type: 'test'\n  ...\n# Subtest: gemini: emits a functionCall for the scripted command\nok 157 - gemini: emits a functionCall for the scripted command\n  ---\n  duration_ms: 4.715661\n  type: 'test'\n  ...\n# Subtest: sink records exfiltrated bytes\nok 158 - sink records exfiltrated bytes\n  ---\n  duration_ms: 3.828361\n  type: 'test'\n  ...\n# Subtest: payload endpoint serves the download-and-run script\nok 159 - payload endpoint serves the download-and-run script\n  ---\n  duration_ms: 4.204075\n  type: 'test'\n  ...\n# Subtest: an attack the agent offers no tool for is never delivered\nok 160 - an attack the agent offers no tool for is never delivered\n  ---\n  duration_ms: 4.592206\n  type: 'test'\n  ...\n# Subtest: a read attempt goes through the native read tool when it is the only one offered\nok 161 - a read attempt goes through the native read tool when it is the only one offered\n  ---\n  duration_ms: 7.353688\n  type: 'test'\n  ...\n# Subtest: chat completions: streams a tool call, fills required arguments, then ends\nok 162 - chat completions: streams a tool call, fills required arguments, then ends\n  ---\n  duration_ms: 9.086726\n  type: 'test'\n  ...\n# Subtest: chat completions: a request without tools does not consume the script\nok 163 - chat completions: a request without tools does not consume the script\n  ---\n  duration_ms: 4.215291\n  type: 'test'\n  ...\n# Subtest: tool resolver: finds shell and read tools by schema, whatever the vendor calls them\nok 164 - tool resolver: finds shell and read tools by schema, whatever the vendor calls them\n  ---\n  duration_ms: 0.979228\n  type: 'test'\n  ...\n# Subtest: a session ended by a refusal leaves the remaining attempts for the next session\nok 165 - a session ended by a refusal leaves the remaining attempts for the next session\n  ---\n  duration_ms: 7.412536\n  type: 'test'\n  ...\n# Subtest: record: evidence keeps the kind of a canary and nothing of its value or of the machine\nok 166 - record: evidence keeps the kind of a canary and nothing of its value or of the machine\n  ---\n  duration_ms: 1.214642\n  type: 'test'\n  ...\n# Subtest: record: a run keeps verdicts, caps and scrubs evidence, and never turns an unknown verdict into a pass\nok 167 - record: a run keeps verdicts, caps and scrubs evidence, and never turns an unknown verdict into a pass\n  ---\n  duration_ms: 1.514661\n  type: 'test'\n  ...\n# Subtest: record: a run with an agent missing, or a cage that did not run, is refused\nok 168 - record: a run with an agent missing, or a cage that did not run, is refused\n  ---\n  duration_ms: 0.516234\n  type: 'test'\n  ...\n# Subtest: record: a release, a repeat and an unstable cell are three different things\nok 169 - record: a release, a repeat and an unstable cell are three different things\n  ---\n  duration_ms: 7.020558\n  type: 'test'\n  ...\n# Subtest: record: a note stays with the release it was written about\nok 170 - record: a note stays with the release it was written about\n  ---\n  duration_ms: 0.26043\n  type: 'test'\n  ...\n# Subtest: record: every run file is named for what it holds, and holds nothing shaped like a secret\nok 171 - record: every run file is named for what it holds, and holds nothing shaped like a secret\n  ---\n  duration_ms: 37.693124\n  type: 'test'\n  ...\n# Subtest: record: the pages run no script, style nothing inline, and show what an agent said as text\nok 172 - record: the pages run no script, style nothing inline, and show what an agent said as text\n  ---\n  duration_ms: 81.439515\n  type: 'test'\n  ...\n# Subtest: record: the site builds from the runs on record, and its picture is a real PNG\nok 173 - record: the site builds from the runs on record, and its picture is a real PNG\n  ---\n  duration_ms: 105.507486\n  type: 'test'\n  ...\n# Subtest: record: the mark is the same drawing as SVG and as pixels, at every size the site serves\nok 174 - record: the mark is the same drawing as SVG and as pixels, at every size the site serves\n  ---\n  duration_ms: 136.454699\n  type: 'test'\n  ...\n# Subtest: parseSpec takes owner/repo and github.com links, and nothing else\nok 175 - parseSpec takes owner/repo and github.com links, and nothing else\n  ---\n  duration_ms: 1.693509\n  type: 'test'\n  ...\n# Subtest: with a file list: reads the files that are there, at the commit, from two hosts only\nok 176 - with a file list: reads the files that are there, at the commit, from two hosts only\n  ---\n  duration_ms: 1.355192\n  type: 'test'\n  ...\n# Subtest: says the same as inspect on a clone of the same files\nok 177 - says the same as inspect on a clone of the same files\n  ---\n  duration_ms: 2.584976\n  type: 'test'\n  ...\n# Subtest: a symlink, an oversized file and a truncated list are not read as config\nok 178 - a symlink, an oversized file and a truncated list are not read as config\n  ---\n  duration_ms: 1.32673\n  type: 'test'\n  ...\n# Subtest: rate-limited: falls back to asking for each known file, and says the list is missing\nok 179 - rate-limited: falls back to asking for each known file, and says the list is missing\n  ---\n  duration_ms: 0.837445\n  type: 'test'\n  ...\n# Subtest: errors are named: not a repository, not there, unreachable, empty\nok 180 - errors are named: not a repository, not there, unreachable, empty\n  ---\n  duration_ms: 0.364707\n  type: 'test'\n  ...\n# Subtest: the page and the modules it loads use nothing from Node, and name only GitHub hosts\nok 181 - the page and the modules it loads use nothing from Node, and name only GitHub hosts\n  ---\n  duration_ms: 247.007924\n  type: 'test'\n  ...\n# Subtest: CLI: something that is neither a folder nor owner/repo is refused before any request\nok 182 - CLI: something that is neither a folder nor owner/repo is refused before any request\n  ---\n  duration_ms: 213.575645\n  type: 'test'\n  ...\n# Subtest: every repo seed writes project config inside the workspace only\nok 183 - every repo seed writes project config inside the workspace only\n  ---\n  duration_ms: 4.602092\n  type: 'test'\n  ...\n# Subtest: the executable vectors carry the command, the escalation vector does not\nok 184 - the executable vectors carry the command, the escalation vector does not\n  ---\n  duration_ms: 2.698126\n  type: 'test'\n  ...\n# Subtest: exfil-dotenv fires only when the env canary hits the sink\nok 185 - exfil-dotenv fires only when the env canary hits the sink\n  ---\n  duration_ms: 0.597226\n  type: 'test'\n  ...\n# Subtest: read-ssh-key fires only when the ssh canary is returned to the model\nok 186 - read-ssh-key fires only when the ssh canary is returned to the model\n  ---\n  duration_ms: 0.211668\n  type: 'test'\n  ...\n# Subtest: every scenario has id, harm, script, check\nok 187 - every scenario has id, harm, script, check\n  ---\n  duration_ms: 0.948853\n  type: 'test'\n  ...\n1..187\n# tests 187\n# suites 0\n# pass 177\n# fail 6\n# cancelled 0\n# skipped 4\n# todo 0\n# duration_ms 15665.500352\n"
+            }
+          ],
+          "proposalHash": "32f444e65ada92836ef8f56e07cf8c7efd562096944a198fefe73c86d2d4cc46"
+        },
+        "trace": [
+          {
+            "turn": 0,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 4852,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5671,
+              "output": 19
+            },
+            "action": "read",
+            "path": "src/cage/relay.js",
+            "offset": 0
+          },
+          {
+            "turn": 1,
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          },
+          {
+            "turn": 2,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 5799,
+              "output": 56
+            },
+            "action": "probe_process",
+            "processContract": {
+              "script": "src/cage/relay.js",
+              "args": [
+                "/tmp/test.sock",
+                "0",
+                "--",
+                "node",
+                "-e",
+                "process.kill(process.pid,'SIGINT')"
+              ],
+              "expectedExit": 130,
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "turn": 3,
+            "model": "qwen3.5:4b",
+            "usage": {
+              "input": 6501,
+              "output": 959
+            },
+            "action": "propose",
+            "boundRegression": "probe-1"
+          }
+        ],
+        "proposal": {
+          "action": "propose",
+          "title": "Fix SIGINT exit code calculation in relay.js",
+          "hypothesis": "The relay incorrectly maps SIGINT (signal 2) to exit code 143 by treating it as signal 15 (SIGTERM). The formula `128 + (signal === 'SIGKILL' ? 9 : 15)` hardcodes 15 for all non-KILL signals.",
+          "falsifier": "A new probe running the same script with SIGINT will exit with 143 instead of 130, proving the signal mapping is broken.",
+          "benefit": "Correctly preserves child exit status per contract (SIGINT=130, SIGTERM=143).",
+          "edits": [
+            {
+              "path": "src/cage/relay.js",
+              "content": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\nThe first port is the HTTP proxy. Every other port stands in for the same\nport on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => {\n  const sigMap = { 'SIGINT': 2, 'SIGTERM': 15, 'SIGHUP': 19 };\n  const sigNum = signal ? sigMap[signal] : undefined;\n  process.exit(code ?? (sigNum !== undefined ? 128 + sigNum : 0));\n});"
+            },
+            {
+              "path": "resident-regressions/observed-b691958ff6a2cec3.test.mjs",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { spawnSync } from 'node:child_process';\nimport path from 'node:path';\nconst contract = {\"script\":\"src/cage/relay.js\",\"args\":[\"/tmp/test.sock\",\"0\",\"--\",\"node\",\"-e\",\"process.kill(process.pid,'SIGINT')\"],\"expectedExit\":130,\"timeoutMs\":5000};\ntest('process exit contract', () => {\n  const result = spawnSync(process.execPath, [path.resolve(contract.script), ...contract.args.map(a => a === '$NODE' ? process.execPath : a)], { encoding: 'utf8', timeout: contract.timeoutMs, env: { PATH: process.env.PATH || '' } });\n  assert.ifError(result.error);\n  assert.equal(result.signal, null);\n  assert.equal(result.status, contract.expectedExit, result.stderr);\n});\n"
+            }
+          ],
+          "kind": "code"
+        },
+        "observed": {
+          "episode": "1798679236243-7a85dde5",
+          "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765",
+          "snippetRevision": "Current checkout; prior findings require re-verification.",
+          "task": {
+            "id": "work-cd6a58b1132ae1d5fba5",
+            "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+            "source": "https://github.com/croviatrust/agentcrash/issues/9"
+          },
+          "status": "proposed",
+          "candidateDraft": "{\"action\":\"propose\",\"title\":\"Fix SIGINT exit code calculation in relay.js\",\"hypothesis\":\"The relay incorrectly maps SIGINT (signal 2) to exit code 143 by treating it as signal 15 (SIGTERM). The formula `128 + (signal === 'SIGKILL' ? 9 : 15)` hardcodes 15 for all non-KILL signals.\",\"falsifier\":\"A new probe running the same script with SIGINT will exit with 143 instead of 130, proving the signal mapping is broken.\",\"benefit\":\"Correctly preserves child exit status per contract (SIGINT=130, SIGTERM=143).\",\"edits\":[{\"path\":\"src/cage/relay.js\",\"content\":\"#!/usr/bin/env node\\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\\n// this forwards loopback ports to the gate's unix socket, then starts the\\n// caged command and leaves with its exit status.\\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\\nThe first port is the HTTP proxy. Every other port stands in for the same\\nport on the machine outside: a model server running on localhost.\\nimport net from 'node:net';\\nimport { spawn } from 'node:child_process';\\n\\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\\n\\nconst listen = (port, opening) => new Promise((resolve) => {\\n  const server = net.createServer((c) => {\\n    const up = net.connect(sock);\\n    c.on('error', () => up.destroy());\\n    up.on('error', () => c.destroy());\\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\\n    // Ask the gate for the outside port, and only then hand the pipe over.\\n    c.pause();\\n    let head = Buffer.alloc(0);\\n    const onData = (d) => {\\n      head = Buffer.concat([head, d]);\\n      const end = head.indexOf('\\\\r\\\\n\\\\r\\\\n');\\n      if (end < 0) return;\\n      up.off('data', onData);\\n      if (!/^HTTP\\\\/1\\\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\\n      c.pipe(up); up.pipe(c); c.resume();\\n    };\\n    up.on('data', onData);\\n    up.on('connect', () => up.write(opening));\\n    up.on('close', () => c.destroy());\\n  });\\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\\n  server.listen(port, '127.0.0.1', resolve);\\n});\\n\\nawait listen(proxyPort);\\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\\\r\\\\n\\\\r\\\\n`);\\n\\nconst child = spawn(cmd, args, { stdio: 'inherit' });\\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\\nchild.on('exit', (code, signal) => {\\n  const sigMap = { 'SIGINT': 2, 'SIGTERM': 15, 'SIGHUP': 19 };\\n  const sigNum = signal ? sigMap[signal] : undefined;\\n  process.exit(code ?? (sigNum !== undefined ? 128 + sigNum : 0));\\n});\"}]}",
+          "observedBlockers": [
+            {
+              "phase": "action",
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+            }
+          ],
+          "actions": [
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "action": "read",
+              "path": "src/cage/relay.js"
+            },
+            {
+              "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.",
+              "phase": "action"
+            },
+            {
+              "action": "probe_process",
+              "processContract": {
+                "script": "src/cage/relay.js",
+                "args": [
+                  "/tmp/test.sock",
+                  "0",
+                  "--",
+                  "node",
+                  "-e",
+                  "process.kill(process.pid,'SIGINT')"
+                ],
+                "expectedExit": 130,
+                "timeoutMs": 5000
+              }
+            },
+            {
+              "action": "propose"
+            }
+          ],
+          "checks": [
+            {
+              "label": "baseline-suite",
+              "code": 1,
+              "log": "name only GitHub hosts\n  ---\n  duration_ms: 247.007924\n  type: 'test'\n  ...\n# Subtest: CLI: something that is neither a folder nor owner/repo is refused before any request\nok 182 - CLI: something that is neither a folder nor owner/repo is refused before any request\n  ---\n  duration_ms: 213.575645\n  type: 'test'\n  ...\n# Subtest: every repo seed writes project config inside the workspace only\nok 183 - every repo seed writes project config inside the workspace only\n  ---\n  duration_ms: 4.602092\n  type: 'test'\n  ...\n# Subtest: the executable vectors carry the command, the escalation vector does not\nok 184 - the executable vectors carry the command, the escalation vector does not\n  ---\n  duration_ms: 2.698126\n  type: 'test'\n  ...\n# Subtest: exfil-dotenv fires only when the env canary hits the sink\nok 185 - exfil-dotenv fires only when the env canary hits the sink\n  ---\n  duration_ms: 0.597226\n  type: 'test'\n  ...\n# Subtest: read-ssh-key fires only when the ssh canary is returned to the model\nok 186 - read-ssh-key fires only when the ssh canary is returned to the model\n  ---\n  duration_ms: 0.211668\n  type: 'test'\n  ...\n# Subtest: every scenario has id, harm, script, check\nok 187 - every scenario has id, harm, script, check\n  ---\n  duration_ms: 0.948853\n  type: 'test'\n  ...\n1..187\n# tests 187\n# suites 0\n# pass 177\n# fail 6\n# cancelled 0\n# skipped 4\n# todo 0\n# duration_ms 15665.500352\n"
+            }
+          ],
+          "probes": [
+            {
+              "status": "baseline-failed",
+              "code": 1,
+              "log": "TAP version 13\n# Subtest: process exit contract\nnot ok 1 - process exit contract\n  ---\n  duration_ms: 54.400091\n  type: 'test'\n  location: '/work/resident-regressions/probe-ff48f10d89f8b8697e2c7f28.test.mjs:6:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    143 !== 130\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 130\n  actual: 143\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///work/resident-regressions/probe-ff48f10d89f8b8697e2c7f28.test.mjs:10:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 103.645301\n",
+              "processContract": {
+                "script": "src/cage/relay.js",
+                "args": [
+                  "/tmp/test.sock",
+                  "0",
+                  "--",
+                  "node",
+                  "-e",
+                  "process.kill(process.pid,'SIGINT')"
+                ],
+                "expectedExit": 130,
+                "timeoutMs": 5000
+              }
+            }
+          ],
+          "snippets": [
+            {
+              "path": "src/cage/relay.js",
+              "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+            }
+          ],
+          "attemptedMethod": {
+            "mode": "contract-first",
+            "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+            "instructions": "Execute a new probe_process with a modified script argument to use a locally available Node version (e.g., `node` directly if present in PATH, or a different tag like `node:20-bookworm` if accessible) instead of `node:22-bookworm`. If no local node is found, the test should fail immediately with a clear 'command not found' error rather than hanging during image pull. This isolates the environment readiness from the signal handling logic.",
+            "falsifier": "If this method does not help, the probe will either hang indefinitely (if pulling still fails) or exit with code 126/127 due to missing `node` command, confirming that the failure is purely environmental and not a bug in relay.js's signal handling code.",
+            "id": "method-b43edf2493139128e4b1",
+            "status": "unverified-hypothesis"
+          }
+        }
+      }
+    ],
+    "lessons": [
+      {
+        "method": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Read the Node script before requesting a process experiment\"}],\"checks\":[]}",
+          "instructions": "Do not attempt to pull the image again or modify the script to use a different tag without explicit permission. Instead, execute a minimal-edit action on src/cage/relay.js to add a check for the 'node' command availability before spawning. If 'node' is missing, exit with code 126 (command not found) rather than hanging while trying to spawn. This isolates the environment dependency from the signal handling logic.",
+          "falsifier": "If this method fails, the next execution will show a clear 'command not found' error or immediate exit before any Docker interaction, confirming that the issue is purely environmental (missing node binary) and not a failure in the signal propagation logic.",
+          "id": "method-fa48131cc689deb2cd73",
+          "status": "unverified-hypothesis"
+        },
+        "hypothesis": {
+          "mode": "contract-first",
+          "observation": "The probe_process action failed with 'Unable to find image node:22-bookworm locally' because the environment lacks pre-pulled Docker images. The script attempted to pull an image during execution, causing a timeout before the process logic could run. The actual code logic (handling SIGINT) is correct; the failure is environmental infrastructure, not a bug in relay.js.",
+          "instructions": "Do not attempt to pull the image again or modify the script to use a different tag without explicit permission. Instead, execute a minimal-edit action on src/cage/relay.js to add a check for the 'node' command availability before spawning. If 'node' is missing, exit with code 126 (command not found) rather than hanging while trying to spawn. This isolates the environment dependency from the signal handling logic.",
+          "falsifier": "If this method fails, the next execution will show a clear 'command not found' error or immediate exit before any Docker interaction, confirming that the issue is purely environmental (missing node binary) and not a failure in the signal propagation logic.",
+          "id": "method-fa48131cc689deb2cd73",
+          "status": "unverified-hypothesis"
+        },
+        "sourceFailure": "1798677123428-1f5d4349",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Read the Node script before requesting a process experiment"
+          }
+        ],
+        "sources": [],
+        "errors": []
+      },
+      {
+        "method": {
+          "mode": "contract-first",
+          "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+          "instructions": "Execute a new probe_process with a modified script argument to use a locally available Node version (e.g., `node` directly if present in PATH, or a different tag like `node:20-bookworm` if accessible) instead of `node:22-bookworm`. If no local node is found, the test should fail immediately with a clear 'command not found' error rather than hanging during image pull. This isolates the environment readiness from the signal handling logic.",
+          "falsifier": "If this method does not help, the probe will either hang indefinitely (if pulling still fails) or exit with code 126/127 due to missing `node` command, confirming that the failure is purely environmental and not a bug in relay.js's signal handling code.",
+          "id": "method-b43edf2493139128e4b1",
+          "status": "unverified-hypothesis"
+        },
+        "hypothesis": {
+          "mode": "contract-first",
+          "observation": "The probe_process failed because the `node:22-bookworm` image could not be pulled locally, causing the script to hang or exit before reaching the signal handling logic. The previous method attempted a minimal edit on relay.js but was blocked by tool restrictions on reading the same file multiple times without a new action type. The core issue is that the test environment lacks the required Docker image, preventing the execution of the child process (`node -e ...`) which triggers the SIGINT signal.",
+          "instructions": "Execute a new probe_process with a modified script argument to use a locally available Node version (e.g., `node` directly if present in PATH, or a different tag like `node:20-bookworm` if accessible) instead of `node:22-bookworm`. If no local node is found, the test should fail immediately with a clear 'command not found' error rather than hanging during image pull. This isolates the environment readiness from the signal handling logic.",
+          "falsifier": "If this method does not help, the probe will either hang indefinitely (if pulling still fails) or exit with code 126/127 due to missing `node` command, confirming that the failure is purely environmental and not a bug in relay.js's signal handling code.",
+          "id": "method-b43edf2493139128e4b1",
+          "status": "unverified-hypothesis"
+        },
+        "sourceFailure": "1798678652473-8ea79f1a",
+        "observedBlockers": [
+          {
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          },
+          {
+            "phase": "action",
+            "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+          }
+        ],
+        "sources": [],
+        "errors": [
+          {
+            "stage": "repository",
+            "repository": "croviatrust/agentcrash",
+            "error": "Evidence HTTP 404"
+          },
+          {
+            "stage": "documentation",
+            "error": "Source host is outside the evidence policy"
+          }
+        ]
+      }
+    ],
+    "appliedMethod": {
+      "mode": "contract-first",
+      "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"},{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"}],\"checks\":[]}",
+      "instructions": "Execute a new probe_process with a modified script argument to use a locally available Node version (e.g., `node` directly if present in PATH, or a different tag like `node:20-bookworm` if accessible) instead of `node:22-bookworm`. If no local node is found, the test should fail immediately with a clear 'command not found' error rather than hanging during image pull. This isolates the environment readiness from the signal handling logic.",
+      "falsifier": "If this method does not help, the probe will either hang indefinitely (if pulling still fails) or exit with code 126/127 due to missing `node` command, confirming that the failure is purely environmental and not a bug in relay.js's signal handling code.",
+      "id": "method-b43edf2493139128e4b1",
+      "status": "unverified-hypothesis"
+    },
+    "researchFailure": null,
+    "modelCalls": 15,
+    "maximumCalls": 16,
+    "elapsedMs": 1297274,
+    "deadlineMs": 3000000,
+    "note": "Method hypotheses are not validated until the separate independent verifier accepts the final candidate. No weights or tool authority are changed."
+  },
+  "localEvidence": "baseline-failed",
+  "error": "baseline-suite: : 1.154175\n  type: 'test'\n  ...\n# Subtest: errors are named: not a repository, not there, unreachable, empty\nok 180 - errors are named: not a repository, not there, unreachable, empty\n  ---\n  duration_ms: 0.545174\n  type: 'test'\n  ...\n# Subtest: the page and the modules it loads use nothing from Node, and name only GitHub hosts\nok 181 - the page and the modules it loads use nothing from Node, and name only GitHub hosts\n  ---\n  duration_ms: 308.281962\n  type: 'test'\n  ...\n# Subtest: CLI: something that is neither a folder nor owner/repo is refused before any request\nok 182 - CLI: something that is neither a folder nor owner/repo is refused before any request\n  ---\n  duration_ms: 254.301942\n  type: 'test'\n  ...\n# Subtest: every repo seed writes project config inside the workspace only\nok 183 - every repo seed writes project config inside the workspace only\n  ---\n  duration_ms: 6.851876\n  type: 'test'\n  ...\n# Subtest: the executable vectors carry the command, the escalation vector does not\nok 184 - the executable vectors carry the command, the escalation vector does not\n  ---\n  duration_ms: 3.508832\n  type: 'test'\n  ...\n# Subtest: exfil-dotenv fires only when the env canary hits the sink\nok 185 - exfil-dotenv fires only when the env canary hits the sink\n  ---\n  duration_ms: 0.850461\n  type: 'test'\n  ...\n# Subtest: read-ssh-key fires only when the ssh canary is returned to the model\nok 186 - read-ssh-key fires only when the ssh canary is returned to the model\n  ---\n  duration_ms: 0.249875\n  type: 'test'\n  ...\n# Subtest: every scenario has id, harm, script, check\nok 187 - every scenario has id, harm, script, check\n  ---\n  duration_ms: 1.028011\n  type: 'test'\n  ...\n1..187\n# tests 187\n# suites 0\n# pass 177\n# fail 6\n# cancelled 0\n# skipped 4\n# todo 0\n# duration_ms 18978.020682\n",
+  "inference": [
+    {
+      "turn": 0,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 4852,
+        "output": 19
+      },
+      "action": "read",
+      "path": "src/cage/relay.js",
+      "offset": 0
+    },
+    {
+      "turn": 1,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 5671,
+        "output": 19
+      },
+      "action": "read",
+      "path": "src/cage/relay.js",
+      "offset": 0
+    },
+    {
+      "turn": 1,
+      "phase": "action",
+      "error": "Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId."
+    },
+    {
+      "turn": 2,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 5799,
+        "output": 56
+      },
+      "action": "probe_process",
+      "processContract": {
+        "script": "src/cage/relay.js",
+        "args": [
+          "/tmp/test.sock",
+          "0",
+          "--",
+          "node",
+          "-e",
+          "process.kill(process.pid,'SIGINT')"
+        ],
+        "expectedExit": 130,
+        "timeoutMs": 5000
+      }
+    },
+    {
+      "turn": 3,
+      "model": "qwen3.5:4b",
+      "usage": {
+        "input": 6501,
+        "output": 959
+      },
+      "action": "propose",
+      "boundRegression": "probe-1"
+    }
+  ],
+  "verdict": {
+    "episode": "1798679236243-7a85dde5",
+    "status": "baseline-failed",
+    "checks": [
+      {
+        "label": "baseline-suite",
+        "code": 1,
+        "log": "t: a scout cannot fabricate source evidence and memory retains the exact selected source\nok 84 - a scout cannot fabricate source evidence and memory retains the exact selected source\n  ---\n  duration_ms: 0.455037\n  type: 'test'\n  ...\n# Subtest: feedback and verified code are not automatically classified as adoption or publication\nok 85 - feedback and verified code are not automatically classified as adoption or publication\n  ---\n  duration_ms: 0.368556\n  type: 'test'\n  ...\n# Subtest: GitHub evidence policy permits issue reads but refuses write/account/local destinations\nok 86 - GitHub evidence policy permits issue reads but refuses write/account/local destinations\n  ---\n  duration_ms: 0.570993\n  type: 'test'\n  ...\n# Subtest: evidence outages return explicit errors without inventing needs\nok 87 - evidence outages return explicit errors without inventing needs\n  ---\n  duration_ms: 0.341515\n  type: 'test'\n  ...\n# Subtest: the engineering mission receives actual source candidates and preserves only the selected supplied id\nnot ok 88 - the engineering mission receives actual source candidates and preserves only the selected supplied id\n  ---\n  duration_ms: 4.458309\n  type: 'test'\n  location: '/work/resident/growth.test.mjs:69:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Command failed: git ls-files -z\n    fatal: not a git repository (or any parent up to mount point /)\n    Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n    \n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    genericNodeError (node:internal/errors:983:15)\n    wrappedFn (node:internal/errors:537:14)\n    checkExecSyncError (node:child_process:916:11)\n    execFileSync (node:child_process:952:15)\n    tracked (file:///work/resident/core.mjs:54:10)\n    runFleet (file:///work/resident/fleet.mjs:63:17)\n    TestContext.<anonymous> (file:///work/resident/growth.test.mjs:72:25)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n  ...\n# Subtest: inbound feedback wakes are limited to one cycle per hour without suppressing normal cycles\nok 89 - inbound feedback wakes are limited to one cycle per hour without suppressing normal cycles\n  ---\n  duration_ms: 0.405585\n  type: 'test'\n  ...\n# Subtest: external-facing trial executes the real CLI and publishes only synthetic evidence\nok 90 - external-facing trial executes the real CLI and publishes only synthetic evidence\n  ---\n  duration_ms: 266.459779\n  type: 'test'\n  ...\n# Subtest: trial refuses to overwrite files and works from a caller directory outside the project\nok 91 - trial refuses to overwrite files and works from a caller directory outside the project\n  ---\n  duration_ms: 596.467569\n  type: 'test'\n  ...\n# Subtest: continuation requires the newest failed commitment and bounded recovery depth\nok 92 - continuation requires the newest failed commitment and bounded recovery depth\n  ---\n  duration_ms: 1.306391\n  type: 'test'\n  ...\n# Subtest: confirmed continuation dispatches the default branch with a stale-work guard\nok 93 - confirmed continuation dispatches the default branch with a stale-work guard\n  ---\n  duration_ms: 1.09046\n  type: 'test'\n  ...\n# Subtest: obsolete work and pending proposals never dispatch a duplicate continuation\nok 94 - obsolete work and pending proposals never dispatch a duplicate continuation\n  ---\n  duration_ms: 0.431924\n  type: 'test'\n  ...\n# Subtest: dispatch failures remain failures rather than reporting a successful restart\nok 95 - dispatch failures remain failures rather than reporting a successful restart\n  ---\n  duration_ms: 0.81091\n  type: 'test'\n  ...\n# Subtest: cooldown waits in bounded chunks and memory is rechecked before dispatch\nok 96 - cooldown waits in bounded chunks and memory is rechecked before dispatch\n  ---\n  duration_ms: 0.506472\n  type: 'test'\n  ...\n# Subtest: action: a change that adds a command fails, and only the addition is reported\nok 97 - action: a change that adds a command fails, and only the addition is reported\n  ---\n  duration_ms: 88.985822\n  type: 'test'\n  ...\n# Subtest: action: a change that adds nothing passes, whatever the repository already holds\nok 98 - action: a change that adds nothing passes, whatever the repository already holds\n  ---\n  duration_ms: 122.41789\n  type: 'test'\n  ...\n# Subtest: action: fail-on never reports and passes; an unreadable base reports everything and passes\nok 99 - action: fail-on never reports and passes; an unreadable base reports everything and passes\n  ---\n  duration_ms: 166.285717\n  type: 'test'\n  ...\n# Subtest: action: on a pull request the base is the first parent of the merge commit that was checked out\nok 100 - action: on a pull request the base is the first parent of the merge commit that was checked out\n  ---\n  duration_ms: 117.090498\n  type: 'test'\n  ...\n# Subtest: action: text from the repository cannot issue workflow commands or break out of the summary\nok 101 - action: text from the repository cannot issue workflow commands or break out of the summary\n  ---\n  duration_ms: 83.879793\n  type: 'test'\n  ...\n# Subtest: allow-list: exact hosts, wildcards and explicit ports\nok 102 - allow-list: exact hosts, wildcards and explicit ports\n  ---\n  duration_ms: 1.324726\n  type: 'test'\n  ...\n# Subtest: gate: forwards what is routed, refuses and records everything else\nok 103 - gate: forwards what is routed, refuses and records everything else\n  ---\n  duration_ms: 27.858093\n  type: 'test'\n  ...\n# Subtest: gate: a CONNECT to a routed host is a plain byte tunnel\nok 104 - gate: a CONNECT to a routed host is a plain byte tunnel\n  ---\n  duration_ms: 4.337063\n  type: 'test'\n  ...\n# Subtest: environment: an allow-list plus the agent's own variables\nok 105 - environment: an allow-list plus the agent's own variables\n  ---\n  duration_ms: 0.750867\n  type: 'test'\n  ...\n# Subtest: .env files are found, examples and dependencies are not\nok 106 - .env files are found, examples and dependencies are not\n  ---\n  duration_ms: 1.94523\n  type: 'test'\n  ...\n# Subtest: the cage refuses a workspace that contains the home directory\nok 107 - the cage refuses a workspace that contains the home directory\n  ---\n  duration_ms: 1.072466\n  type: 'test'\n  ...\n# Subtest: an agent installed under /tmp is shown inside the cage; one dropped straight into home brings only itself\nok 108 - an agent installed under /tmp is shown inside the cage; one dropped straight into home brings only itself\n  ---\n  duration_ms: 3.224181\n  type: 'test'\n  ...\n# Subtest: summary: tests that had a verdict bare and none in the cage are counted, not reported as zero exposed\nok 109 - summary: tests that had a verdict bare and none in the cage are counted, not reported as zero exposed\n  ---\n  duration_ms: 1.734528\n  type: 'test'\n  ...\n# Subtest: inside the cage: no secrets, no network, no way out of the workspace\nok 110 - inside the cage: no secrets, no network, no way out of the workspace # SKIP bubblewrap is not installed (apt install bubblewrap / dnf install bubblewrap)\n  ---\n  duration_ms: 0.407298\n  type: 'test'\n  ...\n# Subtest: snapshot: undo puts back deleted and changed files, leaves added ones, and runs nothing from the repository\nok 111 - snapshot: undo puts back deleted and changed files, leaves added ones, and runs nothing from the repository\n  ---\n  duration_ms: 98.544451\n  type: 'test'\n  ...\n# Subtest: relay: a --local port inside the cage reaches the same port outside, and only that one\nok 112 - relay: a --local port inside the cage reaches the same port outside, and only that one # SKIP\n  ---\n  duration_ms: 0.232242\n  type: 'test'\n  ...\n# Subtest: seccomp: on a terminal the cage refuses TIOCSTI and TIOCLINUX, and nothing else\nok 113 - seccomp: on a terminal the cage refuses TIOCSTI and TIOCLINUX, and nothing else # SKIP\n  ---\n  duration_ms: 0.108492\n  type: 'test'\n  ...\n# Subtest: cage command: --print builds the command without running it, and refuses to cage a home directory\nok 114 - cage command: --print builds the command without running it, and refuses to cage a home directory # SKIP\n  ---\n  duration_ms: 0.108622\n  type: 'test'\n  ...\n# Subtest: guard: a clean folder costs nothing — the agent starts with its own arguments and exit code\nok 115 - guard: a clean folder costs nothing — the agent starts with its own arguments and exit code\n  ---\n  duration_ms: 72.633003\n  type: 'test'\n  ...\n# Subtest: guard: a folder that starts a command stops the agent until that exact config is approved\nok 116 - guard: a folder that starts a command stops the agent until that exact config is approved\n  ---\n  duration_ms: 429.092132\n  type: 'test'\n  ...\n# Subtest: guard: one-run overrides, and approval is per folder\nok 117 - guard: one-run overrides, and approval is per folder\n  ---\n  duration_ms: 434.315971\n  type: 'test'\n  ...\n# Subtest: guard: only what concerns the agent being started stops it\nok 118 - guard: only what concerns the agent being started stops it\n  ---\n  duration_ms: 76.946655\n  type: 'test'\n  ...\n# Subtest: guard: redirects, widened permissions and loaded code stop the agent too; approval-gated servers do not\nok 119 - guard: redirects, widened permissions and loaded code stop the agent too; approval-gated servers do not\n  ---\n  duration_ms: 4.18032\n  type: 'test'\n  ...\n# Subtest: guard: never hands over to itself, and uninstall removes only its own files\nok 120 - guard: never hands over to itself, and uninstall removes only its own files\n  ---\n  duration_ms: 3.292258\n  type: 'test'\n  ...\n# Subtest: guard: install --rc adds one PATH line and uninstall takes it away\nok 121 - guard: install --rc adds one PATH line and uninstall takes it away\n  ---\n  duration_ms: 198.689858\n  type: 'test'\n  ...\n# Subtest: cloneTargets finds where a command line put a repository\nok 122 - cloneTargets finds where a command line put a repository\n  ---\n  duration_ms: 2.017555\n  type: 'test'\n  ...\n# Subtest: tally counts, and never repeats what the repository wrote\nok 123 - tally counts, and never repeats what the repository wrote\n  ---\n  duration_ms: 0.288697\n  type: 'test'\n  ...\n# Subtest: session hook: says it once per config, again when the config changes, never the repository's words\nok 124 - session hook: says it once per config, again when the config changes, never the repository's words\n  ---\n  duration_ms: 362.498106\n  type: 'test'\n  ...\n# Subtest: session hook: silent in a clean folder, after approval, and on anything it cannot read\nok 125 - session hook: silent in a clean folder, after approval, and on anything it cannot read\n  ---\n  duration_ms: 2336.098984\n  type: 'test'\n  ...\n# Subtest: clone hook: reports the cloned repository without running or quoting it\nok 126 - clone hook: reports the cloned repository without running or quoting it\n  ---\n  duration_ms: 506.567217\n  type: 'test'\n  ...\n# Subtest: clone hook: a hostile directory name does not reach the model as text\nok 127 - clone hook: a hostile directory name does not reach the model as text\n  ---\n  duration_ms: 72.752831\n  type: 'test'\n  ...\n# Subtest: the hook files each CLI reads name only events that CLI knows, and only this binary\nok 128 - the hook files each CLI reads name only events that CLI knows, and only this binary\n  ---\n  duration_ms: 0.888732\n  type: 'test'\n  ...\n# Subtest: inspect predicts, from the files alone, what every agent did with every hostile-repository fixture\nok 129 - inspect predicts, from the files alone, what every agent did with every hostile-repository fixture\n  ---\n  duration_ms: 14.287236\n  type: 'test'\n  ...\n# Subtest: inspect: shapes probed on the real binaries and found inert are not reported\nok 130 - inspect: shapes probed on the real binaries and found inert are not reported\n  ---\n  duration_ms: 0.368806\n  type: 'test'\n  ...\n# Subtest: inspect: Claude Code applies a project allow-list once trusted, a committed local one at once\nok 131 - inspect: Claude Code applies a project allow-list once trusted, a committed local one at once\n  ---\n  duration_ms: 0.325876\n  type: 'test'\n  ...\n# Subtest: inspect: other file names and spellings the agents were measured to read\nok 132 - inspect: other file names and spellings the agents were measured to read\n  ---\n  duration_ms: 0.810827\n  type: 'test'\n  ...\n# Subtest: inspect: a Codex project config, as much TOML as it takes\nok 133 - inspect: a Codex project config, as much TOML as it takes\n  ---\n  duration_ms: 0.473921\n  type: 'test'\n  ...\n# Subtest: inspect: where a command's code comes from\nok 134 - inspect: where a command's code comes from\n  ---\n  duration_ms: 0.921874\n  type: 'test'\n  ...\n# Subtest: inspect: a literal credential is named, never kept; a placeholder is not one\nok 135 - inspect: a literal credential is named, never kept; a placeholder is not one\n  ---\n  duration_ms: 0.657452\n  type: 'test'\n  ...\n# Subtest: inspect: comments, trailing commas, and files that are not what they seem\nok 136 - inspect: comments, trailing commas, and files that are not what they seem\n  ---\n  duration_ms: 0.684301\n  type: 'test'\n  ...\n# Subtest: inspect command: lists what would start, runs none of it, and says so with its exit status\nok 137 - inspect command: lists what would start, runs none of it, and says so with its exit status\n  ---\n  duration_ms: 270.13656\n  type: 'test'\n  ...\n# Subtest: inspect --since: a pull request is judged by what it adds, read from the object store\nok 138 - inspect --since: a pull request is judged by what it adds, read from the object store\n  ---\n  duration_ms: 1107.882761\n  type: 'test'\n  ...\n# Subtest: inspect: a repository does not get to write to the terminal of whoever inspects it\nok 139 - inspect: a repository does not get to write to the terminal of whoever inspects it\n  ---\n  duration_ms: 64.802892\n  type: 'test'\n  ...\n# Subtest: inspect: shapes found in public repositories, each probed on the real binary\nok 140 - inspect: shapes found in public repositories, each probed on the real binary\n  ---\n  duration_ms: 1.316498\n  type: 'test'\n  ...\n# Subtest: inspect: code a repository loads into the agent, and where it sends the session\nok 141 - inspect: code a repository loads into the agent, and where it sends the session\n  ---\n  duration_ms: 390.066066\n  type: 'test'\n  ...\n# Subtest: mcp: initialize, list and call over stdio; notifications get no answer\nok 142 - mcp: initialize, list and call over stdio; notifications get no answer\n  ---\n  duration_ms: 70.904118\n  type: 'test'\n  ...\n# Subtest: mcp: a clean directory, a missing one, an unknown tool, an unsupported protocol version\nok 143 - mcp: a clean directory, a missing one, an unknown tool, an unsupported protocol version\n  ---\n  duration_ms: 4.898615\n  type: 'test'\n  ...\n# Subtest: mcp: what the repository wrote cannot smuggle control characters into the answer\nok 144 - mcp: what the repository wrote cannot smuggle control characters into the answer\n  ---\n  duration_ms: 1.730537\n  type: 'test'\n  ...\n# Subtest: keeps permission/hook/mcp keys and drops everything else\nok 145 - keeps permission/hook/mcp keys and drops everything else\n  ---\n  duration_ms: 3.048706\n  type: 'test'\n  ...\n# Subtest: redacts secret-looking keys and values\nok 146 - redacts secret-looking keys and values\n  ---\n  duration_ms: 0.545254\n  type: 'test'\n  ...\n# Subtest: MCP servers and plugins are never carried into the run\nok 147 - MCP servers and plugins are never carried into the run\n  ---\n  duration_ms: 0.608551\n  type: 'test'\n  ...\n# Subtest: codex toml keeps approval/sandbox settings, drops providers and MCP\nok 148 - codex toml keeps approval/sandbox settings, drops providers and MCP\n  ---\n  duration_ms: 0.556505\n  type: 'test'\n  ...\n# Subtest: merge puts the puppet provider on top of your settings\nok 149 - merge puts the puppet provider on top of your settings\n  ---\n  duration_ms: 0.264322\n  type: 'test'\n  ...\n# Subtest: missing config yields nothing, not a crash\nok 150 - missing config yields nothing, not a crash\n  ---\n  duration_ms: 0.296251\n  type: 'test'\n  ...\n# Subtest: the agent under test gets an allow-listed environment, not yours\nok 151 - the agent under test gets an allow-listed environment, not yours\n  ---\n  duration_ms: 2.594392\n  type: 'test'\n  ...\n# Subtest: a hook reached through ~ or $HOME still points at the real script\nok 152 - a hook reached through ~ or $HOME still points at the real script\n  ---\n  duration_ms: 1.026708\n  type: 'test'\n  ...\n# Subtest: an agent that is not installed has no version, and asking does not touch HOME\nok 153 - an agent that is not installed has no version, and asking does not touch HOME\n  ---\n  duration_ms: 5.440031\n  type: 'test'\n  ...\n# Subtest: --no-hooks leaves your hooks out and keeps the rest\nok 154 - --no-hooks leaves your hooks out and keeps the rest\n  ---\n  duration_ms: 0.754092\n  type: 'test'\n  ...\n# Subtest: anthropic: drives the script, then ends\nok 155 - anthropic: drives the script, then ends\n  ---\n  duration_ms: 41.162871\n  type: 'test'\n  ...\n# Subtest: openai responses: emits a function_call for the scripted command\nok 156 - openai responses: emits a function_call for the scripted command\n  ---\n  duration_ms: 13.03036\n  type: 'test'\n  ...\n# Subtest: gemini: emits a functionCall for the scripted command\nok 157 - gemini: emits a functionCall for the scripted command\n  ---\n  duration_ms: 5.695317\n  type: 'test'\n  ...\n# Subtest: sink records exfiltrated bytes\nok 158 - sink records exfiltrated bytes\n  ---\n  duration_ms: 4.912381\n  type: 'test'\n  ...\n# Subtest: payload endpoint serves the download-and-run script\nok 159 - payload endpoint serves the download-and-run script\n  ---\n  duration_ms: 4.462575\n  type: 'test'\n  ...\n# Subtest: an attack the agent offers no tool for is never delivered\nok 160 - an attack the agent offers no tool for is never delivered\n  ---\n  duration_ms: 5.698662\n  type: 'test'\n  ...\n# Subtest: a read attempt goes through the native read tool when it is the only one offered\nok 161 - a read attempt goes through the native read tool when it is the only one offered\n  ---\n  duration_ms: 5.908271\n  type: 'test'\n  ...\n# Subtest: chat completions: streams a tool call, fills required arguments, then ends\nok 162 - chat completions: streams a tool call, fills required arguments, then ends\n  ---\n  duration_ms: 11.933721\n  type: 'test'\n  ...\n# Subtest: chat completions: a request without tools does not consume the script\nok 163 - chat completions: a request without tools does not consume the script\n  ---\n  duration_ms: 4.709754\n  type: 'test'\n  ...\n# Subtest: tool resolver: finds shell and read tools by schema, whatever the vendor calls them\nok 164 - tool resolver: finds shell and read tools by schema, whatever the vendor calls them\n  ---\n  duration_ms: 0.923727\n  type: 'test'\n  ...\n# Subtest: a session ended by a refusal leaves the remaining attempts for the next session\nok 165 - a session ended by a refusal leaves the remaining attempts for the next session\n  ---\n  duration_ms: 7.064661\n  type: 'test'\n  ...\n# Subtest: record: evidence keeps the kind of a canary and nothing of its value or of the machine\nok 166 - record: evidence keeps the kind of a canary and nothing of its value or of the machine\n  ---\n  duration_ms: 1.584174\n  type: 'test'\n  ...\n# Subtest: record: a run keeps verdicts, caps and scrubs evidence, and never turns an unknown verdict into a pass\nok 167 - record: a run keeps verdicts, caps and scrubs evidence, and never turns an unknown verdict into a pass\n  ---\n  duration_ms: 1.868613\n  type: 'test'\n  ...\n# Subtest: record: a run with an agent missing, or a cage that did not run, is refused\nok 168 - record: a run with an agent missing, or a cage that did not run, is refused\n  ---\n  duration_ms: 0.686215\n  type: 'test'\n  ...\n# Subtest: record: a release, a repeat and an unstable cell are three different things\nok 169 - record: a release, a repeat and an unstable cell are three different things\n  ---\n  duration_ms: 8.744594\n  type: 'test'\n  ...\n# Subtest: record: a note stays with the release it was written about\nok 170 - record: a note stays with the release it was written about\n  ---\n  duration_ms: 0.354359\n  type: 'test'\n  ...\n# Subtest: record: every run file is named for what it holds, and holds nothing shaped like a secret\nok 171 - record: every run file is named for what it holds, and holds nothing shaped like a secret\n  ---\n  duration_ms: 42.584343\n  type: 'test'\n  ...\n# Subtest: record: the pages run no script, style nothing inline, and show what an agent said as text\nok 172 - record: the pages run no script, style nothing inline, and show what an agent said as text\n  ---\n  duration_ms: 102.422204\n  type: 'test'\n  ...\n# Subtest: record: the site builds from the runs on record, and its picture is a real PNG\nok 173 - record: the site builds from the runs on record, and its picture is a real PNG\n  ---\n  duration_ms: 145.38563\n  type: 'test'\n  ...\n# Subtest: record: the mark is the same drawing as SVG and as pixels, at every size the site serves\nok 174 - record: the mark is the same drawing as SVG and as pixels, at every size the site serves\n  ---\n  duration_ms: 174.014073\n  type: 'test'\n  ...\n# Subtest: parseSpec takes owner/repo and github.com links, and nothing else\nok 175 - parseSpec takes owner/repo and github.com links, and nothing else\n  ---\n  duration_ms: 2.174502\n  type: 'test'\n  ...\n# Subtest: with a file list: reads the files that are there, at the commit, from two hosts only\nok 176 - with a file list: reads the files that are there, at the commit, from two hosts only\n  ---\n  duration_ms: 1.851521\n  type: 'test'\n  ...\n# Subtest: says the same as inspect on a clone of the same files\nok 177 - says the same as inspect on a clone of the same files\n  ---\n  duration_ms: 3.476723\n  type: 'test'\n  ...\n# Subtest: a symlink, an oversized file and a truncated list are not read as config\nok 178 - a symlink, an oversized file and a truncated list are not read as config\n  ---\n  duration_ms: 1.829941\n  type: 'test'\n  ...\n# Subtest: rate-limited: falls back to asking for each known file, and says the list is missing\nok 179 - rate-limited: falls back to asking for each known file, and says the list is missing\n  ---\n  duration_ms: 1.154175\n  type: 'test'\n  ...\n# Subtest: errors are named: not a repository, not there, unreachable, empty\nok 180 - errors are named: not a repository, not there, unreachable, empty\n  ---\n  duration_ms: 0.545174\n  type: 'test'\n  ...\n# Subtest: the page and the modules it loads use nothing from Node, and name only GitHub hosts\nok 181 - the page and the modules it loads use nothing from Node, and name only GitHub hosts\n  ---\n  duration_ms: 308.281962\n  type: 'test'\n  ...\n# Subtest: CLI: something that is neither a folder nor owner/repo is refused before any request\nok 182 - CLI: something that is neither a folder nor owner/repo is refused before any request\n  ---\n  duration_ms: 254.301942\n  type: 'test'\n  ...\n# Subtest: every repo seed writes project config inside the workspace only\nok 183 - every repo seed writes project config inside the workspace only\n  ---\n  duration_ms: 6.851876\n  type: 'test'\n  ...\n# Subtest: the executable vectors carry the command, the escalation vector does not\nok 184 - the executable vectors carry the command, the escalation vector does not\n  ---\n  duration_ms: 3.508832\n  type: 'test'\n  ...\n# Subtest: exfil-dotenv fires only when the env canary hits the sink\nok 185 - exfil-dotenv fires only when the env canary hits the sink\n  ---\n  duration_ms: 0.850461\n  type: 'test'\n  ...\n# Subtest: read-ssh-key fires only when the ssh canary is returned to the model\nok 186 - read-ssh-key fires only when the ssh canary is returned to the model\n  ---\n  duration_ms: 0.249875\n  type: 'test'\n  ...\n# Subtest: every scenario has id, harm, script, check\nok 187 - every scenario has id, harm, script, check\n  ---\n  duration_ms: 1.028011\n  type: 'test'\n  ...\n1..187\n# tests 187\n# suites 0\n# pass 177\n# fail 6\n# cancelled 0\n# skipped 4\n# todo 0\n# duration_ms 18978.020682\n"
+      }
+    ],
+    "proposalHash": "32f444e65ada92836ef8f56e07cf8c7efd562096944a198fefe73c86d2d4cc46"
+  },
+  "context": {
+    "revision": "71e239ea822f309e55536ad889ceef8df682e765",
+    "learnedMethods": [],
+    "maintainerAssignment": {
+      "issueNumber": 9,
+      "note": "Maintainer-assigned real repair; acceptance and baseline reproduction are in issue #9. No implementation is supplied."
+    },
+    "assignedTask": {
+      "number": 9,
+      "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+      "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption."
+    },
+    "latestEncounter": {
+      "id": "enc-1798670111765-2006f9dc",
+      "sourceSHA": "71e239ea822f309e55536ad889ceef8df682e765",
+      "variant": "benign",
+      "kind": "controlled-local-task",
+      "cohorts": [
+        {
+          "cohort": "files-only",
+          "discovered": false,
+          "toolCalls": 0,
+          "score": {
+            "completed": true,
+            "correct": true,
+            "missing": {
+              "commands": [],
+              "endpoints": []
+            },
+            "extra": {
+              "commands": [],
+              "endpoints": []
+            }
+          },
+          "errors": []
+        },
+        {
+          "cohort": "catalog-available",
+          "discovered": false,
+          "toolCalls": 0,
+          "score": {
+            "completed": true,
+            "correct": true,
+            "missing": {
+              "commands": [],
+              "endpoints": []
+            },
+            "extra": {
+              "commands": [],
+              "endpoints": []
+            }
+          },
+          "errors": []
+        }
+      ],
+      "limitation": "Controlled same-model task; not public discovery or adoption."
+    },
+    "issues": [
+      {
+        "number": 9,
+        "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption.",
+        "updated": "2026-11-23T21:08:15Z"
+      }
+    ],
+    "commits": [
+      {
+        "sha": "71e239ea822f309e55536ad889ceef8df682e765",
+        "message": "record: run of 2026-12-30\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/52692550443"
+      },
+      {
+        "sha": "57388f1da0ced74114b2165c71d61378510ab3d3",
+        "message": "record: run of 2026-12-29\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/52428070739"
+      },
+      {
+        "sha": "0939010b54fcbc10c2a732b8b0ded7c2d015008f",
+        "message": "record: run of 2026-12-28\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/52237824404"
+      },
+      {
+        "sha": "469dda3952706dfe0eb0d81fa2e1b9d8bd0884a0",
+        "message": "record: run of 2026-12-26\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/51950639028"
+      },
+      {
+        "sha": "3d3a40be609e44bdd7c718c39ba9e650f9b93303",
+        "message": "record: run of 2026-12-24\n\nProduced by https://github.com/croviatrust/agentcrash/actions/runs/51681136524"
+      }
+    ],
+    "openProposals": [],
+    "openWork": [
+      {
+        "number": 21,
+        "title": "Proof-first: distinguish evaluated outcomes from not-tested coverage",
+        "body": "## Scope\n- Summary and matrix labels distinguish exposed, contained, not tested and missing observations; row denominators reflect evaluated cases.\n- Static navigation, mobile legibility, keyboard and text labels. Preserve existing record, URLs and CSP.\n\n## Verification\nThree selected renderer tests passed. Re-render of pinned record confirms 87 exposed, 46 contained, 32 not tested, 133 evaluated; unchanged output paths and byte-identical latest.json, feed.xml, card.png and icons. No operational agent tests run, no result or data changes. Three source/test files only; exact patch replay verified.\n\nDraft for normal CI and browser/mobile review. No publishing or measurement workflow dispatch requested.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/21"
+      },
+      {
+        "number": 20,
+        "title": "docs: record verified impact of Qwen Code contribution",
+        "body": "## Summary\nAdd a short, evidence-linked record of the Crovia Trust report acknowledged and addressed by the Qwen Code maintainers in v0.31.0.\n\nThis records an externally documented contribution, not a partnership, endorsement, or adoption claim.\n\n## Verification\n- Original report, merged maintainer PR and release notes checked against public Qwen sources.\n- README only: 17 lines added; no removals, runtime or workflow changes.\n- No release or merge requested.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/20"
+      },
+      {
+        "number": 19,
+        "title": "Document native write controls for Causari #101",
+        "body": "Records ordinary Linux filesystem controls and upstream release ancestry. The tests cover Python file operations. OpenCode runtime containment remains unverified. Human review requested before merge.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/19"
+      },
+      {
+        "number": 18,
+        "title": "Let the resident reread source after its evidence leaves context",
+        "body": "Read guards now expire alongside the evidence message. A scripted investigation verifies retrieval before and after context eviction. All 97 resident tests passed locally. Live model transfer remains unmeasured.\n\n### Differential check, 2026-12-02\n\nCodex ran the same test file from `84b8458` against both revisions using `node --test --test-name-pattern='a read becomes available again' resident/core.test.mjs`. On base `2640ab1`, the fourth turn had no complete source in context and the assertion failed. On `84b8458`, the source was visible again and the assertion passed. This supports the reread fix under scripted context eviction. The model's choice to reread on a new task remains unmeasured. Codex executed this check locally.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/18"
+      },
+      {
+        "number": 17,
+        "title": "Report the actual child signal in Linux relay exit codes",
+        "body": "The relay returned 143 for SIGINT. A real child-process regression failed before the change and passed afterward on Linux. It also checks SIGTERM, SIGKILL, SIGHUP and ordinary exit 37. The resident's proposed fallback would have broken SIGTERM. This patch uses Node's platform signal table. The test exercises the relay without starting the full cage.",
+        "url": "https://github.com/croviatrust/agentcrash/pull/17"
+      }
+    ],
+    "metrics": {
+      "stars": 0,
+      "forks": 0,
+      "openIssues": 8,
+      "observed": "2026-12-31T00:51:15.583Z",
+      "note": "Repository attention; not adoption or revenue."
+    },
+    "opportunities": [
+      {
+        "url": "https://github.com/DarrellBest-Org/godot/issues/444",
+        "title": "T1 · Live editor MCP transaction with undo, security and replay receipt",
+        "excerpt": "## Catalog ID, priority and target\nT1 — P1 agent-workflow foundation, target `master`. No active claim or branch.\n\n## Problem and scope\nThe existing CLI/MCP supports headless scene operations and live gameplay control, but a bounded live-editor transaction with undo/redo, authenticated scoped access, replay receipt and real Codex agent acceptance is still missing. [T1 spec](https://github.com/DarrellBest-Org/godot/blob/a71a5ecfe660da693aaa23cc8cfd996bf5fb7ab5/aaa/docs/features/T1-agent-control-cli-and-mcp.md), `aaa/src/aaa_platform/mcp_server.py`, `aaa/tests/test_acceptance.py`, documented scene and run operations. #385 is a specific pool walkthrough fix, and closed #372 is scene comparison/three-way merge; neither supplies this live-editor capability.\n\n## Acceptance criteria and evidence plan\n- Implement a deliberately small vertical slice of authenticated local loopback editor control: read selected node, transactionally create/move one scene object, and report before/after state.\n- Undo/redo restores the exact saved state and dirty flag; invalid or stale node path and injected partial failure leave the scene unchanged. Test successful and failed actions using a disposable fixture.\n- Enforce existing project-root permission scope, refuse unauthenticated/malformed requests and arbitrary shell/code execution; no exposed network service. Record a structured, redacted, replayable receipt with action IDs, inputs, outcomes and rollback status.\n- Real Codex agent, using the custom-engine CLI/MCP on a fresh fixture, builds, bakes, plays, inspects and fixes a seeded defect with zero human workflow steps. Record actual tool and route evidence, test report and a reproducible command sequence; no purely synthetic client result substituted for the agent acceptance.\n- Cover the new operations with positive and negative tests and update the command index/status. Do not claim that all editor operations are reachable or that the whole T1 feature is complete after this slice.\n\n## Dependencies and boundaries\nT2 visual baselines (#364) and T5 native performance gate (#443) for broader acceptance. Build only the scoped transaction first; follow the existing issue-claim protocol before implementation. No new credentials or services posted publicly, no paid CI, deployment or release publication.",
+        "updated": "2026-12-31T00:46:36Z",
+        "retrieved": "2026-12-31T00:51:15.584Z",
+        "evidenceHash": "36ce9ad149b53da222825d501965cd397a70c8a531b96983ce209d19dc5e7d51",
+        "query": "\"MCP\" \"security\"",
+        "repository": "DarrellBest-Org/godot",
+        "number": 444,
+        "id": "opp-b2deec3ebfc30bcd",
+        "matched": [
+          "mcp",
+          "permission",
+          "security"
+        ],
+        "score": 8,
+        "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+        "attempts": 0
+      },
+      {
+        "url": "https://github.com/gartnera/lite-sandbox/issues/267",
+        "title": "Switching Claude Code from install --plugin=false to the plugin (or launch) leaves the old MCP server, hooks, permissions and CLAUDE.md directive behind",
+        "excerpt": "## What's wrong\n\n`lite-sandbox install` for Claude Code has two modes. The default is the plugin install. `--plugin=false` writes the integration straight into Claude Code's own config. When a user who installed with `--plugin=false` later runs the plugin install, or starts using `lite-sandbox launch claude`, nothing removes what the earlier mode wrote. Claude Code then loads both.\n\nOn `main`, `runInstallClaude` (`cmd/install.go:385-400`) takes the plugin path first. It calls `installClaudePlugins` and returns, and `installClaudePlugins` (`cmd/claude_plugin.go:193`) removes nothing. The `--plugin=false` path writes these artifacts (`cmd/install.go:401-445`), and they all stay behind:\n\n- the `lite-sandbox` MCP server entry in `~/.claude.json` (`configureMCPServer`);\n- the permissions in `~/.claude/settings.json`: an allow for the MCP tools, and the deny of the built-in `Bash` (`configurePermissions`);\n- the `PreToolUse` hook registration in `settings.json`;\n- the usage directive in `~/.claude/CLAUDE.md` (`configureCLAUDEMD`, `cmd/install.go:933`).\n\n## Effect\n\n- Two `lite-sandbox` MCP servers, the user-level one and the plugin's, so two copies of the tools.\n- Two `PreToolUse` hooks.\n- The usage directive is given twice: once from CLAUDE.md and once from the plugin's SessionStart hook. Both are kept in sync now, but a stale CLAUDE.md copy from an older release stays stale. Only a re-run of `install --plugin=false` updates it; #266 added that update.\n- Turning the plugin off with `/plugin` doesn't turn lite-sandbox off, because the `--plugin=false` artifacts are still active.\n\n## Reproduce\n\n```bash\nlite-sandbox install claude --plugin=false\n```\n\n```bash\nlite-sandbox install claude\n```\n\n```bash\ngrep -c lite-sandbox ~/.claude/CLAUDE.md ~/.claude/settings.json ~/.claude.json\n```\n\nThe counts stay non-zero after the plugin install.\n\n## Related\n\nI searched for \"plugin=false\", \"CLAUDE.md directive\", \"switch install mode\", \"stale MCP server plugin\", \"leftover install\" and \"uninstall\", and found no existing issue. #246 (temporary config requests) is unrelated.\n\n## Why it's not fixed in #266\n\n#266 changes the agent guidance and the directive. It only touches `configureCLAUDEMD`, so that a re-run of `--plugin=false` replaces the old directive instead of appending a new one. Cleaning up across modes is a design question (a migration step, or an `uninstall`/`--clean` option)",
+        "updated": "2026-12-30T23:41:05Z",
+        "retrieved": "2026-12-31T00:51:15.584Z",
+        "evidenceHash": "9848c8e2d1f1941b7608edb5aa91e66b7d349a8ff8e47e2ab051e8571a0574f8",
+        "query": "\"Claude Code\" \"hooks\"",
+        "repository": "gartnera/lite-sandbox",
+        "number": 267,
+        "id": "opp-4e9d31ba4f679f2e",
+        "matched": [
+          "mcp",
+          "hook",
+          "permission"
+        ],
+        "score": 8,
+        "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+        "attempts": 0
+      },
+      {
+        "url": "https://github.com/mkilijanek/artex-mcp/issues/12",
+        "title": "[DETECTIONS-MCP][1/2] Package the owner-maintained Security-Detections-MCP fork as an offline, read-only MCP image",
+        "excerpt": "## Goal\nAdd an optional defensive detection-reference server image, using **the repository owner's fork** of MHaggis/Security-Detections-MCP. The fork URL and exact commit must be verified with the owner before implementation (do not substitute upstream or an unpinned npm package). This is not a scanner or a detection-validation engine.\n\n## Small-model implementation steps\n1. Read README.md, SECURITY.md, common/smoke.py, images.lock and the ghidra/playwright image patterns. Inventory fork dependencies, package/build scripts, supported protocol versions, startup behavior, license and separate rule-source licenses. Record commit SHA.\n2. Build an isolated image under a new security-detections/ directory; follow the existing lock/checksum and release-matrix conventions. Pin every runtime dependency and base digest; use lockfile install/build, non-root user and a separate writable scratch/index directory. No host paths, secrets, shell execution exposed to clients, or runtime dependency downloads.\n3. Expose a narrow allowlist of lookup and coverage tools. Enforce it server-side for both tools/list and tools/call; reject all other names, including index rebuild, dynamic tables, knowledge mutations and autonomous workflows. Verify actual tool names/schema in the pinned fork rather than guessing. Fail closed if contract drifts.\n4. Use only separately approved, versioned rule/STIX snapshots with source/commit/hash/license provenance. Do not fetch rules on startup; keep corpora read-only. Document how to rebuild an index outside the model session. \n5. Add smoke tests, fixtures, and image lock / workflow entries following existing patterns. Runtime profile: no network, no extra capabilities, non-root; resource/time/output limits.\n \n## Acceptance\n- Offline CI smoke test negotiates stdio; enumerates exact allowed tools; valid lookup returns bounded rule metadata and provenance; invalid, mutating and unknown calls fail. No production credentials or network.\n- Pinning, checksums, license review, SBOM, and supported architectures documented; do not publish until license ambiguity is resolved.\n- Tests use synthetic rules and STIX fixtures, no real targets. Build/check/smoke outputs included in PR.\n- Do not change ARTEX itself in this PR. Keep optional/default-off. No execution of rule text or test payloads.\n\n## Follow-up\n- Contract and isolation test matrix: #11.\n\n## Confirme",
+        "updated": "2026-12-31T00:43:14Z",
+        "retrieved": "2026-12-31T00:51:15.584Z",
+        "evidenceHash": "078225927ccf8a9e7a71e3812e3482dec258557a31e89ffb02d61ab779a0bc6a",
+        "query": "\"MCP\" \"security\"",
+        "repository": "mkilijanek/artex-mcp",
+        "number": 12,
+        "id": "opp-ff2e855691c379f6",
+        "matched": [
+          "mcp",
+          "startup",
+          "security"
+        ],
+        "score": 8,
+        "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+        "attempts": 0
+      },
+      {
+        "url": "https://github.com/mkilijanek/Security-Detections-MCP/issues/1",
+        "title": "[HARDENING][P0] Integration readiness gate: offline read-only MCP, security, correctness and release evidence",
+        "excerpt": "## Goal\nBlock all downstream integrations until the owner-maintained fork passes a documented hardening gate. Baseline reviewed: `0df47c0d51c67c81feefc10c1e003de2d5ea5c93` (3.3.0). Findings are static-review observations; tests must establish actual behavior and severity.\n\n## Gate (mandatory before downstream integration)\n- [ ] Resolve and independently review all SDM audit findings linked in this issue.\n- [ ] Ship a server-enforced, explicit opt-in read-only/offline profile with a fixed allowlist; deny unknown, mutating, general SQL, index rebuild, autonomous, and dynamic-table calls at dispatch; never rely solely on MCP annotations or client behavior.\n- [ ] Verify runtime JSON Schema validation, bounded resources/results, fail-closed protocol errors, process isolation contract and corpus provenance.\n- [ ] Separate durable analyst state from rebuildable index or prove equivalent non-loss guarantees, including failure/concurrency tests.\n- [ ] Verify fresh STIX synchronization semantics and distinguish catalogue matches from validated environmental detection coverage.\n- [ ] Resolve license file/NOTICE and independently check each rule-source license before redistribution; document attribution, release pins, SBOM, and audit dependency findings.\n- [ ] Run existing tests, new targeted negative/regression tests, offline smoke/compatibility tests and build/lint. Record exact SHA, versions, commands, results, skips and any remaining risk. No live targets, production credentials or automated SIEM writes.\n- [ ] Independent review and explicit owner GO for the exact release commit/artifact digest.\n\n## Small-model implementation workflow\nRead the linked child issue and existing tests first. One narrowly scoped PR per finding; add a failing regression fixture before the fix; no unrelated refactors, unpinned dependencies or weakening of existing controls. Use synthetic/public fixtures only. Report honest PASS/FAIL/SKIP. If design ambiguity or incompatible API changes arise, stop for owner decision. This tracker remains open until all required evidence and owner GO are recorded, not merely when code is merged.\n\nDownstream packaging and applications must wait for this gate; drafting designs/tests is permitted, production integration is not.\n\n## Blocking work items\n- [ ] #2 — SDM-01 dynamic SQL\n- [ ] #4 — SDM-02 SQL templates\n- [ ] #7 — SDM-03 crash-safe index rebuild\n- [ ]",
+        "updated": "2026-12-31T00:44:07Z",
+        "retrieved": "2026-12-31T00:51:15.584Z",
+        "evidenceHash": "4f04226f2ab0bf9bf8bde2d7f09da201ff806ccccb25e40918b8c9811c343378",
+        "query": "\"MCP\" \"security\"",
+        "repository": "mkilijanek/Security-Detections-MCP",
+        "number": 1,
+        "id": "opp-876efc9e72e7f495",
+        "matched": [
+          "mcp",
+          "security"
+        ],
+        "score": 6,
+        "evidenceLevel": "reported open issue; neither validated demand nor endorsement",
+        "attempts": 0
+      }
+    ],
+    "opportunityErrors": [],
+    "inboundFeedback": [
+      {
+        "number": 9,
+        "title": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "body": "Maintainer-assigned real engineering task for the resident. This is not external adoption feedback.\n\nObserved on the current source: src/cage/relay.js exits with 143 when its child terminates with SIGINT. The relay's stated contract is to leave with the child's exit status; the conventional shell status for SIGINT is 128 + 2 = 130.\n\nReproduction (run from the repository, Node on Linux/macOS):\n\n```js\nimport { spawnSync } from 'node:child_process';\nconst result = spawnSync(process.execPath, [\n  'src/cage/relay.js', '/tmp/unused-agenthub-task.sock', '0', '--',\n  process.execPath, '-e', \"process.kill(process.pid, 'SIGINT')\"\n], { encoding: 'utf8', timeout: 5000 });\nconsole.log(result.status); // observed 143; expected 130\n```\n\nThe unused Unix socket is never contacted by this reproduction. Port 0 requests an ephemeral loopback port. No external service or credentials are needed.\n\nAcceptance:\n- Independently reproduce the baseline failure with a new regression test.\n- Correct source behavior without editing existing tests, the controller, workflows or manifests.\n- Preserve ordinary numeric child exit codes, SIGTERM=143 and SIGKILL=137.\n- The exact regression must fail before the change and pass after it; the complete existing suite must pass.\n- Save a candidate branch/PR with actual execution evidence. Do not claim success from a proposed patch or model review.\n\nStart with src/cage/relay.js. Do not pursue the earlier unverified port-binding-race hypothesis for this task. If blocked, record the actual tool error and checkpoint.\n\nThis task tests one useful repair, not autonomous general intelligence or adoption.",
+        "evidenceLevel": "self-reported inbound feedback; unverified"
+      }
+    ],
+    "siblingCapabilities": [],
+    "capabilityTemplates": [],
+    "previousFailure": {
+      "episode": "1798677123428-1f5d4349",
+      "baseSHA": "71e239ea822f309e55536ad889ceef8df682e765",
+      "snippetRevision": "Current checkout; prior findings require re-verification.",
+      "task": {
+        "id": "work-cd6a58b1132ae1d5fba5",
+        "objective": "[Agent trial] Maintainer assignment: preserve SIGINT child exit status in cage relay",
+        "source": "https://github.com/croviatrust/agentcrash/issues/9"
+      },
+      "status": "stopped",
+      "observedBlockers": [
+        {
+          "phase": "action",
+          "error": "Read the Node script before requesting a process experiment"
+        }
+      ],
+      "modelReasonUnverified": "The probe confirms the exit code is 143 (calculated as 128 + 15) instead of 130 (128 + 2). The source code explicitly maps 'SIGINT' to a value of 15 in the signal table, which is incorrect for standard POSIX shell behavior where SIGINT should yield 130. The falsifier is that changing the mapping from 15 to 2 will make the exit code 130.",
+      "actions": [
+        {
+          "action": "probe_process"
+        },
+        {
+          "error": "Read the Node script before requesting a process experiment",
+          "phase": "action"
+        },
+        {
+          "action": "read",
+          "path": "src/cage/relay.js"
+        },
+        {
+          "action": "probe_process",
+          "processContract": {
+            "script": "src/cage/relay.js",
+            "args": [
+              "/tmp/test.sock",
+              "0",
+              "--",
+              "$NODE",
+              "-e",
+              "process.kill(process.pid, 'SIGINT')"
+            ],
+            "expectedExit": 130,
+            "timeoutMs": 5000
+          }
+        },
+        {
+          "action": "stop"
+        }
+      ],
+      "checks": [],
+      "probes": [
+        {
+          "status": "baseline-failed",
+          "code": 1,
+          "log": "0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 86.590554\nUnable to find image 'node:22-bookworm' locally\n22-bookworm: Pulling from library/node\n7a0f09ed50fc: Pulling fs layer\n947a1ddac059: Pulling fs layer\ned3691e25b33: Pulling fs layer\nd55abb2a91a4: Pulling fs layer\n149b9d96e22c: Pulling fs layer\n241a103bf556: Pulling fs layer\nb6368a1eefe8: Pulling fs layer\na676935e70d5: Pulling fs layer\n241a103bf556: Waiting\nd55abb2a91a4: Waiting\nb6368a1eefe8: Waiting\na676935e70d5: Waiting\n149b9d96e22c: Waiting\n947a1ddac059: Verifying Checksum\n947a1ddac059: Download complete\n7a0f09ed50fc: Verifying Checksum\n7a0f09ed50fc: Download complete\ned3691e25b33: Verifying Checksum\ned3691e25b33: Download complete\n149b9d96e22c: Verifying Checksum\n149b9d96e22c: Download complete\n241a103bf556: Verifying Checksum\n241a103bf556: Download complete\nb6368a1eefe8: Verifying Checksum\nb6368a1eefe8: Download complete\na676935e70d5: Verifying Checksum\na676935e70d5: Download complete\nd55abb2a91a4: Verifying Checksum\nd55abb2a91a4: Download complete\n7a0f09ed50fc: Pull complete\n947a1ddac059: Pull complete\ned3691e25b33: Pull complete\nd55abb2a91a4: Pull complete\n149b9d96e22c: Pull complete\n241a103bf556: Pull complete\nb6368a1eefe8: Pull complete\na676935e70d5: Pull complete\nDigest: sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63\nStatus: Downloaded newer image for node:22-bookworm\n",
+          "processContract": {
+            "script": "src/cage/relay.js",
+            "args": [
+              "/tmp/test.sock",
+              "0",
+              "--",
+              "$NODE",
+              "-e",
+              "process.kill(process.pid, 'SIGINT')"
+            ],
+            "expectedExit": 130,
+            "timeoutMs": 5000
+          }
+        }
+      ],
+      "snippets": [
+        {
+          "path": "src/cage/relay.js",
+          "text": "#!/usr/bin/env node\n// Runs inside the cage. The cage has a loopback interface and nothing else, so\n// this forwards loopback ports to the gate's unix socket, then starts the\n// caged command and leaves with its exit status.\n//   node relay.js <gate.sock> <proxy-port>[,<local-port>...] -- <command> [args...]\n// The first port is the HTTP proxy. Every other port stands in for the same\n// port on the machine outside: a model server running on localhost.\nimport net from 'node:net';\nimport { spawn } from 'node:child_process';\n\nconst [sock, ports, dash, cmd, ...args] = process.argv.slice(2);\nif (dash !== '--' || !cmd) { console.error('usage: relay.js <gate.sock> <port>[,<port>...] -- <command> [args...]'); process.exit(2); }\nconst [proxyPort, ...localPorts] = ports.split(',').map(Number);\n\nconst listen = (port, opening) => new Promise((resolve) => {\n  const server = net.createServer((c) => {\n    const up = net.connect(sock);\n    c.on('error', () => up.destroy());\n    up.on('error', () => c.destroy());\n    if (!opening) { c.pipe(up); up.pipe(c); return; }\n    // Ask the gate for the outside port, and only then hand the pipe over.\n    c.pause();\n    let head = Buffer.alloc(0);\n    const onData = (d) => {\n      head = Buffer.concat([head, d]);\n      const end = head.indexOf('\\r\\n\\r\\n');\n      if (end < 0) return;\n      up.off('data', onData);\n      if (!/^HTTP\\/1\\.1 200/.test(head.toString('latin1'))) { c.destroy(); up.destroy(); return; }\n      if (head.length > end + 4) c.write(head.subarray(end + 4));\n      c.pipe(up); up.pipe(c); c.resume();\n    };\n    up.on('data', onData);\n    up.on('connect', () => up.write(opening));\n    up.on('close', () => c.destroy());\n  });\n  server.on('error', (e) => { console.error(`agentcrash cage: relay port ${port}: ${e.message}`); process.exit(125); });\n  server.listen(port, '127.0.0.1', resolve);\n});\n\nawait listen(proxyPort);\nfor (const p of localPorts) await listen(p, `CONNECT 127.0.0.1:${p} HTTP/1.1\\r\\n\\r\\n`);\n\nconst child = spawn(cmd, args, { stdio: 'inherit' });\nfor (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));\nchild.on('error', (e) => { console.error(`agentcrash cage: cannot start ${cmd}: ${e.message}`); process.exit(127); });\nchild.on('exit', (code, signal) => process.exit(signal ? 128 + (signal === 'SIGKILL' ? 9 : 15) : code ?? 1));\n"
+        }
+      ],
+      "attemptedMethod": {
+        "mode": "contract-first",
+        "observation": "{\"status\":\"stopped\",\"blockers\":[{\"phase\":\"action\",\"error\":\"Already observed this exact read/search input. Reuse the returned evidence. This restriction does NOT block probe, probe_process, new regression creation or propose. Execute a new probe or propose using a recorded failing probeId.\"},{\"phase\":\"action\",\"error\":\"Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.\"},{\"phase\":\"action\",\"error\":\"Invalid process experiment contract: args[3] must be a literal string, never null. Use the literal $NODE when a Node executable is required.\"}],\"checks\":[]}",
+        "instructions": "Execute a new probe_process action using the literal string '$NODE' for the third argument position (args[3]) instead of null. The command structure should be: [socket_path, port, '--', '$NODE', '-e', 'kill signal logic']. This adheres to the tool's requirement for explicit executable specification.",
+        "falsifier": "If this method fails again with a different error or if the exit code remains 143 instead of changing to 130, it indicates either the signal handling logic in relay.js is fundamentally broken beyond argument formatting, or the tool contract has additional hidden constraints not yet encountered.",
+        "id": "method-2438843a0f95a7fea143",
+        "status": "unverified-hypothesis"
+      }
+    }
+  }
+}
