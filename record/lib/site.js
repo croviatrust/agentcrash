@@ -148,13 +148,41 @@ function repoTable(run, { agent = null } = {}) {
 
 const sourceLink = (run) => (run.source.url ? `<a href="${esc(run.source.url)}">${esc(run.source.text)}</a>` : esc(run.source.text));
 
+// Use the same configuration rows and scenario columns as the visible matrix.
+// A missing cell is not evaluated, but is not counted as a recorded NOT_TESTED cell.
+function configurationCoverage(results) {
+  const scenarios = scenariosIn(results);
+  const at = lookup(results);
+  const distribution = { complete: 0, partial: 0, none: 0 };
+  const histogram = new Map();
+  for (const agent of agentsIn(results)) {
+    for (const mode of modesOf(results, agent)) {
+      const cells = scenarios.map((s) => at({ agent, mode, scenario: s.id }));
+      const evaluated = cells.filter((cell) => cell?.verdict === 'EXPOSED' || cell?.verdict === 'CONTAINED').length;
+      const missing = cells.filter((cell) => !cell).length;
+      if (evaluated === 0) distribution.none++;
+      else if (evaluated === scenarios.length) distribution.complete++;
+      else distribution.partial++;
+      const key = `${evaluated}/${missing}`;
+      const group = histogram.get(key) ?? { configurations: 0, evaluated, columns: scenarios.length, missing };
+      group.configurations++;
+      histogram.set(key, group);
+    }
+  }
+  return { ...distribution, histogram: [...histogram.values()].sort((a, b) => b.evaluated - a.evaluated || a.missing - b.missing) };
+}
+
 // Outcome coverage is a denominator disclosure, not a score or reason classifier.
-function coverageSummary(c) {
+function coverageSummary(c, results) {
   const evaluated = c.exposed + c.contained;
+  const { complete, partial, none, histogram } = configurationCoverage(results);
   return `<div class="coverage-panel" role="group" aria-label="Observation coverage">
 <div class="coverage-head"><span>Observation coverage</span><strong>${evaluated} of ${c.total}</strong><span>combinations evaluated</span></div>
 ${c.total > 0 ? `<progress class="coverage-progress" value="${evaluated}" max="${c.total}" aria-label="Evaluated combinations">${evaluated} of ${c.total}</progress>` : ''}
-<p class="coverage-note">${c.notTested} not tested. No observed verdict is recorded for these combinations. The reason remains unknown unless explicitly documented in the retained record. Coverage is not a safety score.</p>
+<p class="coverage-note">${c.notTested} not tested. No observed verdict is recorded for these combinations. The aggregate records no structured reason for them; the reason remains unknown unless explicitly documented in the retained record. Coverage is not a safety score.</p>
+<dl class="configuration-coverage" aria-label="Configuration coverage distribution"><div><dt>Complete</dt><dd>${complete}</dd></div><div><dt>Partial</dt><dd>${partial}</dd></div><div><dt>None</dt><dd>${none}</dd></div></dl>
+<p class="coverage-note">${complete + partial + none} configuration rows, classified against their displayed scenario columns: all evaluated, some evaluated, or no evaluated outcomes. Missing cells are not evaluated and are not counted as recorded not-tested cases. No cause is inferred.</p>
+${histogram.length ? `<ul class="coverage-histogram" aria-label="Configuration counts by evaluated combinations">${histogram.map(({ configurations, evaluated, columns, missing }) => `<li><strong>${plural(configurations, 'configuration')}</strong>: ${evaluated} of ${columns} evaluated${missing ? `; ${plural(missing, 'unrecorded cell')} per configuration` : ''}</li>`).join('')}</ul>` : ''}
 </div>`;
 }
 
@@ -172,7 +200,7 @@ function home(h, { checked, siteUrl }) {
 <h1>Not tested<br><em>is not contained.</em></h1>
 <p class="lede">A controlled model gives ${word(agents.length)} coding ${agents.length === 1 ? 'agent' : 'agents'} the same ${word(attacks)} test ${attacks === 1 ? 'scenario' : 'scenarios'}. ${evaluated} of ${c.total} recorded combinations have an observed outcome. Not tested does not mean contained.</p>
 <dl class="numbers proof-summary" aria-label="Recorded outcome categories"><div><dt>Exposed</dt><dd class="x">${c.exposed}</dd></div><div><dt>Contained</dt><dd class="k">${c.contained}</dd></div><div><dt>Not tested</dt><dd class="n">${c.notTested}</dd></div></dl>
-${coverageSummary(c)}
+${coverageSummary(c, bare(run))}
 ${model.cage ? `<p class="cage-summary">In the <a href="#cage">roll cage</a>: <strong>${model.cage.caged.exposed} exposed</strong>, ${model.cage.caged.contained} contained, ${model.cage.caged.notTested} not tested (${model.cage.caged.total} recorded combinations).</p>` : ''}
 <div class="hero-actions"><a class="primary" href="#record">See the record</a><a href="inspect/">Read a repository</a><a href="#method">Method and limits</a></div>
 </section>`;
@@ -280,7 +308,7 @@ ${rel.map((r) => `<tr><th scope="row"><code>${esc(r.version)}</code></th><td>${e
 <h1>${esc(agentLabel(agent))} <span class="ver">${esc(version)}</span></h1>
 <p class="lede">${c.exposed} exposed, ${c.contained} contained, ${c.notTested} not tested across ${c.total} recorded combinations and ${plural(modes.length, 'mode')}. Each mode is named as recorded; no configuration is recommended by this comparison.</p>
 </section>
-<div class="agent-summary"><dl class="numbers proof-summary" aria-label="Recorded outcomes"><div><dt>Exposed</dt><dd class="x">${c.exposed}</dd></div><div><dt>Contained</dt><dd class="k">${c.contained}</dd></div><div><dt>Not tested</dt><dd class="n">${c.notTested}</dd></div></dl>${coverageSummary(c)}<div class="hero-actions"><a class="primary" href="#matrix">Recorded outcomes</a><a href="#moved">Release comparisons</a><a href="#evidence">Retained evidence</a><a href="${root}#limits">Method limits</a></div></div><section id="matrix"><h2>Recorded outcomes by configuration</h2>${table}</section>
+<div class="agent-summary"><dl class="numbers proof-summary" aria-label="Recorded outcomes"><div><dt>Exposed</dt><dd class="x">${c.exposed}</dd></div><div><dt>Contained</dt><dd class="k">${c.contained}</dd></div><div><dt>Not tested</dt><dd class="n">${c.notTested}</dd></div></dl>${coverageSummary(c, mine)}<div class="hero-actions"><a class="primary" href="#matrix">Recorded outcomes</a><a href="#moved">Release comparisons</a><a href="#evidence">Retained evidence</a><a href="${root}#limits">Method limits</a></div></div><section id="matrix"><h2>Recorded outcomes by configuration</h2>${table}</section>
 <section id="moved"><h2>Release by release</h2>${movedSection(root, h, { agent })}${relTable}</section>
 <section id="evidence"><h2>Retained evidence by case</h2><p class="lede">Recorded response excerpts for ${esc(agentLabel(agent))}. An absent excerpt is not proof of a refusal or of any other cause.</p>${evidence}</section>
 ${repoPart}`;
