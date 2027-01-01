@@ -56,6 +56,7 @@ ${body}
 <footer class="foot">
   <p>agentcrash is open source (Apache-2.0), by <a href="https://github.com/croviatrust">Crovia Trust</a>. Every cell on this site comes from a run you can repeat with <a href="${REPO}">the code</a>, on your own machine, without an API key.</p>
   <p>This page runs no script and loads nothing from anywhere else. The same record as data: <a href="${root}latest.json">latest.json</a> · <a href="${root}feed.xml">feed</a> · <a href="${REPO}/tree/main/record/runs">every run</a>. Product names belong to their owners, none of whom is affiliated with this site.</p>
+  <p>Contact: <a href="mailto:info@croviatrust.com">info@croviatrust.com</a></p>
 </footer>
 </body>
 </html>
