@@ -123,7 +123,7 @@ test('record: the pages run no script, style nothing inline, and show what an ag
 
 test('record: the site builds from the runs on record, and its picture is a real PNG', () => {
   const files = render(onRecord.map(([, run]) => run), { css: '' });
-  assert.match(files['index.html'], /<em>\d+ of \d+ times<\/em>/);
+  assert.match(files['index.html'], /class="numbers proof-summary"/);
   for (const a of ['claude', 'codex', 'gemini', 'qwen', 'opencode', 'crush']) assert.ok(files[`agents/${a}/index.html`], a);
   const card = files['card.png'];
   assert.deepEqual([...card.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -157,4 +157,19 @@ test('record: the mark is the same drawing as SVG and as pixels, at every size t
   const reds = [];
   for (let y = 0; y < 630; y++) for (let x = 0; x < 150; x++) if (cardAt(x, y).join() === '255,107,94') reds.push(x);
   assert.ok(reds.length > 500 && Math.min(...reds) >= 48, 'the red quarter stands clear of the edge');
+});
+
+
+test('record: outcome summaries keep unknown separate and never mark incomplete rows green', () => {
+  const sample = run('30', '1.2.3', {'safe/s1':'CONTAINED', 'safe/s2':'NOT_TESTED','yolo/s1':'CONTAINED', 'yolo/s2':'CONTAINED','other/s1':'NOT_TESTED', 'other/s2':'NOT_TESTED','incomplete/s1':'CONTAINED'});
+  const files = render([sample]); const html = files['index.html'];
+  assert.match(html, /4 of 7 recorded combinations have an observed outcome/);
+  assert.match(html, /0 exposed, 4 contained, 3 not tested across 7 recorded combinations/);
+  assert.match(html, /class="tally unknown" aria-label="0 exposed; 1 evaluated; 1 not tested; 0 no result">0<span>\/1<\/span><small>1 NT<\/small>/);
+  assert.match(html, /class="tally zero" aria-label="0 exposed; 2 evaluated; 0 not tested; 0 no result">0<span>\/2<\/span>/);
+  assert.match(html, /class="tally unknown" aria-label="0 exposed; 0 evaluated; 2 not tested; 0 no result"><span>—<\/span><small>2 NT<\/small>/);
+  assert.match(html, /class="tally unknown" aria-label="0 exposed; 1 evaluated; 0 not tested; 1 no result">0<span>\/1<\/span><small>1 no result<\/small>/);
+  assert.match(html, /href="#main-content">Skip to content/);assert.match(html, /href="#method">Method and limits/);assert.match(html, /title="[^"]+" aria-label="[^"]+"/);
+  assert.ok(html.indexOf('class="key"') < html.indexOf('<table class="matrix">'));
+  assert.deepEqual(JSON.parse(files['latest.json']).model,sample);
 });

@@ -26,12 +26,12 @@ function show(r) {
   const id = `${r.owner}/${r.repo}`;
   const n = r.findings.filter((f) => blocking(f, false)).length;
   const later = r.findings.length - n;
-  const head = r.empty ? `${id} is empty.`
-    : n ? `${id} starts ${n} thing${n > 1 ? 's' : ''} in your agent the moment you open it.`
-      : later ? `${id} starts nothing on open, but brings ${later} thing${later > 1 ? 's' : ''} that act${later > 1 ? '' : 's'} once you trust or approve the folder.`
-        : `${id} starts nothing in your agent.`;
+  const head = r.empty ? `${id}: no repository content was returned.`
+    : n ? `${id}: ${n} on-open configuration indicator${n > 1 ? 's' : ''} reported.`
+      : later ? `${id}: no on-open indicators reported; ${later} additional indicator${later > 1 ? 's' : ''} in the inspected configuration.`
+        : `${id}: no indicators reported in the inspected files.`;
   out.append(el('p', `verdict ${n ? 'open' : later ? 'trusted' : 'clear'}`, head));
-  const at = r.sha ? `Read at commit ${r.sha.slice(0, 7)}` : 'Read at the default branch';
+  const at = r.sha ? `Read at commit ${r.sha.slice(0, 7)}` : 'Read at the default branch (revision not recorded)';
   out.append(el('p', 'quiet', `${at}: ${r.read.length} config file${r.read.length === 1 ? '' : 's'} for the six agents. Nothing was cloned or executed.${r.listed ? '' : ' GitHub would not list the files (rate limit, or a very large repository), so files loaded as code from .opencode/ are not in this answer.'}`));
 
   for (const file of [...new Set(r.findings.map((f) => f.file))]) {
@@ -65,11 +65,11 @@ function show(r) {
 
   const share = el('div', 'share');
   const link = `${SELF}?r=${id}`;
-  const label = n ? `${n} run${n > 1 ? '' : 's'} on open` : 'nothing runs on open';
+  const label = n ? `${n} on-open indicator${n > 1 ? 's' : ''}` : 'no on-open indicators reported';
   share.append(el('p', null, 'This result has a link, and a badge for the repository\'s README that points back to it:'));
   copyLine(share, 'Copy link', link);
-  copyLine(share, 'Copy badge', `[![agentcrash: ${label}](https://img.shields.io/badge/agentcrash-${encodeURIComponent(label)}-${n ? 'red' : 'brightgreen'})](${link})`);
-  share.append(el('p', 'quiet', 'The link reads the repository again each time it is opened; the badge says what was true when it was made.'));
+  copyLine(share, 'Copy badge', `[![agentcrash: ${label}](https://img.shields.io/badge/agentcrash-${encodeURIComponent(label)}-${n ? 'yellow' : 'lightgrey'})](${link})`);
+  share.append(el('p', 'quiet', 'The link rereads the repository when opened. The badge summarizes static indicators, not verified execution or a safety guarantee.'));
   out.append(share);
 }
 
